@@ -12,10 +12,18 @@ interface TimedText {
     text: string;
 }
 
+/**
+ * A WebVTT cue tag written out as text (`&lt;v Name&gt;`): the segment editor escaped tags before
+ * luminary-media-convert#409, and subtitles saved then still carry them.
+ */
+const ESCAPED_CUE_TAG =
+    /&lt;(?:\/?(?:c|i|b|u|ruby|rt|v|lang)(?:\.[^\s.&<>]+)*(?:[ \t][^&<>\n]*)?|(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})&gt;/g;
+
 /** The words of a cue without WebVTT's markup (voice, italics, classes), each line trimmed. */
 export function lyricText(raw: string): string {
     return raw
         .replace(/<[^>]*>/g, '')
+        .replace(ESCAPED_CUE_TAG, '')
         .replace(/&amp;/g, '&')
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
@@ -30,7 +38,9 @@ export function lyricText(raw: string): string {
  * A track's cues as lyrics: in time order, without the empty ones, and without a cue repeated at the same time,
  * which a stream's subtitle segments carry where they overlap.
  */
-export function cuesToLyrics(cues: ArrayLike<TimedText> | null | undefined): LyricCue[] {
+export function cuesToLyrics(
+    cues: ArrayLike<TimedText> | null | undefined,
+): LyricCue[] {
     if (!cues) return [];
     const lines: LyricCue[] = [];
     for (const cue of Array.from(cues)) {
@@ -40,7 +50,9 @@ export function cuesToLyrics(cues: ArrayLike<TimedText> | null | undefined): Lyr
     lines.sort((a, b) => a.start - b.start);
     return lines.filter((line, i) => {
         const before = lines[i - 1];
-        return !before || line.start !== before.start || line.text !== before.text;
+        return (
+            !before || line.start !== before.start || line.text !== before.text
+        );
     });
 }
 
