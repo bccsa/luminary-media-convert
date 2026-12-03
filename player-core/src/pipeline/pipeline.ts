@@ -106,6 +106,8 @@ export interface ServeMemo {
     playlists: Map<string, { url: string; scan: MediaPlaylistScan }>;
     /** The key URI, once a playlist has needed one. */
     keyUri?: string;
+    /** A playlist served before it was read could not be served after all: the next munge reads every one first. */
+    readAllFirst?: boolean;
 }
 
 /** Everything derived from a master playlist, before any narrowing. */
@@ -205,6 +207,11 @@ export interface MungeResult {
      * when nothing was fetched.
      */
     mediaPlaylists: MungedMediaPlaylist[];
+    /**
+     * Every media playlist, once those served before they were read have arrived (see
+     * {@link ServeStrategy.reserve}); absent when none were. Rejects when one of them could not be served.
+     */
+    allMediaPlaylists?: Promise<MungedMediaPlaylist[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +401,8 @@ export async function mungeSource(
     };
 
     const mediaPlaylists: MungedMediaPlaylist[] = [];
+    /** Media playlists served before they were read, on their way. */
+    const deferred: Promise<MungedMediaPlaylist>[] = [];
     let isLive = false;
 
     /**
@@ -491,7 +500,81 @@ export async function mungeSource(
             refs.map(({ absolute }) => absolute),
             ctx,
         );
+        const rewriteForServing = async (
+            ref: (typeof refs)[number]['ref'],
+            absolute: string,
+            text: string,
+            scan: MediaPlaylistScan,
+        ): Promise<string> => {
+            const segmentReplacements =
+                ref.mediaType === 'SUBTITLES' && ctx.keyHex
+                    ? await serveDecryptedVttSegments(scan, absolute, ctx)
+                    : undefined;
+            return rewriteMediaPlaylist(text, {
+                playlistUrl: absolute,
+                keyUri: scan.hasAes128Key ? resolveKeyUri() : undefined,
+                segmentReplacements,
+            });
+        };
+
+        // Where the engine waits for a playlist still on its way, the master goes as soon as one playlist is in and
+        // the rest follow as they arrive: a ladder of languages and qualities is a dozen reads or more, and the
+        // engine starts on two of them. The first to arrive says whether the source is live, which has to be served
+        // as live; audio only measures its tiers off every playlist, so both read everything first.
+        const reserve =
+            ctx.serveStrategy.reserve &&
+            options.angleId !== AUDIO_ONLY_ANGLE_ID &&
+            !ctx.served?.readAllFirst
+                ? ctx.serveStrategy.reserve.bind(ctx.serveStrategy)
+                : undefined;
+        const arrived = new Set<string>();
+        let deferring = false;
+        if (reserve && reads.size > 1) {
+            for (const [readUrl, read] of reads) {
+                void read.then(
+                    () => arrived.add(readUrl),
+                    () => undefined,
+                );
+            }
+            const first = await Promise.race(reads.values());
+            deferring = !scanMediaPlaylist(first).isLive;
+        }
         for (const { ref, absolute } of refs) {
+            if (
+                deferring &&
+                !arrived.has(absolute) &&
+                !ctx.served?.playlists.has(absolute)
+            ) {
+                const slot = reserve!(PLAYLIST_CONTENT_TYPE);
+                replacements.set(ref.uri, slot.url);
+                deferred.push(
+                    reads.get(absolute)!.then(async (text) => {
+                        const scan = scanMediaPlaylist(text);
+                        if (scan.isLive) {
+                            throw new PipelineError(
+                                'live-unsupported',
+                                `${absolute} is still being written, and was served before it was read`,
+                                { url: absolute },
+                            );
+                        }
+                        requireKeyFor(scan, absolute, ctx);
+                        slot.fill(
+                            await rewriteForServing(ref, absolute, text, scan),
+                        );
+                        ctx.served?.playlists.set(absolute, {
+                            url: slot.url,
+                            scan,
+                        });
+                        return {
+                            url: absolute,
+                            mediaType: ref.mediaType ?? 'VIDEO',
+                            text,
+                            scan,
+                        };
+                    }),
+                );
+                continue;
+            }
             const text = await reads.get(absolute)!;
             texts.set(ref.uri, text);
             const memo = ctx.served?.playlists.get(absolute);
@@ -518,16 +601,12 @@ export async function mungeSource(
             if (scan.isLive) {
                 served = serveLivePlaylist(absolute, scan);
             } else {
-                const segmentReplacements =
-                    ref.mediaType === 'SUBTITLES' && ctx.keyHex
-                        ? await serveDecryptedVttSegments(scan, absolute, ctx)
-                        : undefined;
-
-                const rewritten = rewriteMediaPlaylist(text, {
-                    playlistUrl: absolute,
-                    keyUri: scan.hasAes128Key ? resolveKeyUri() : undefined,
-                    segmentReplacements,
-                });
+                const rewritten = await rewriteForServing(
+                    ref,
+                    absolute,
+                    text,
+                    scan,
+                );
                 served = ctx.serveStrategy.serve(
                     rewritten,
                     PLAYLIST_CONTENT_TYPE,
@@ -550,6 +629,14 @@ export async function mungeSource(
         url = ctx.serveStrategy.serve(servedMasterText, PLAYLIST_CONTENT_TYPE);
     }
 
+    const allMediaPlaylists =
+        deferred.length > 0
+            ? Promise.all(deferred).then((rest) => [...mediaPlaylists, ...rest])
+            : undefined;
+    void allMediaPlaylists?.catch(() => {
+        if (ctx.served) ctx.served.readAllFirst = true;
+    });
+
     return {
         source: {
             url,
@@ -563,6 +650,7 @@ export async function mungeSource(
         masterText: servedMasterText,
         mediaPlaylists,
         isLive,
+        ...(allMediaPlaylists ? { allMediaPlaylists } : {}),
     };
 }
 

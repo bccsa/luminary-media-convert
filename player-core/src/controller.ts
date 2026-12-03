@@ -659,6 +659,14 @@ export class PlayerController implements PlayerControllerApi {
         // playback is about to pull — an angle switch comes back through here
         // and rebuilds them.
         this.updateChunkWarming(munged);
+        // Playlists served before they were read join the schedules once they are in, for as long as this source plays.
+        void munged?.allMediaPlaylists?.then(
+            (mediaPlaylists) => {
+                if (generation === this.generation && handover === this.handovers)
+                    this.updateChunkWarming({ ...munged, mediaPlaylists });
+            },
+            () => undefined,
+        );
 
         this.store.setState({
             lifecycle: 'ready',

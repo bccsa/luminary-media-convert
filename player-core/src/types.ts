@@ -888,6 +888,18 @@ export interface ServeStrategy {
      * shell it has to happen while JavaScript is frozen.
      */
     serveLive?(spec: LivePlaylistSpec): string;
+    /**
+     * An address now for content handed over later, through the returned `fill`. Present only where the engine
+     * waits for an address of the source being loaded that has not arrived yet: the pipeline then hands over the
+     * master once the first media playlist is read, and the rest follow as they arrive.
+     */
+    reserve?(contentType: string): ReservedServe;
+}
+
+/** An address {@link ServeStrategy.reserve} minted, and how its content reaches it. */
+export interface ReservedServe {
+    url: string;
+    fill(content: string | Uint8Array): void;
 }
 
 // ---------------------------------------------------------------------------

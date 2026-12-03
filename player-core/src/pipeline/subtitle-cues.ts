@@ -77,7 +77,7 @@ export async function readSubtitleCues(
             const mapped = cueShift(map, anchor);
             const shift = mapped + windowShift(text, mapped, windows.get(urls[index]!));
             return parseVttCues(text)
-                .map((cue) => ({ startTime: cue.startTime + shift, endTime: cue.endTime + shift, text: cue.title }))
+                .map((cue) => ({ startTime: cue.startTime + shift, endTime: cue.endTime + shift, text: cue.title, shift }))
                 .filter((cue) => cue.endTime > 0)
                 .map((cue) => ({ ...cue, startTime: Math.max(0, cue.startTime) }));
         }),
