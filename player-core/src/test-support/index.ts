@@ -9,6 +9,7 @@ import type {
     AdapterAudioTrack,
     AdapterEventMap,
     AdapterEventName,
+    AdapterLoadOutcome,
     AdapterTextTrack,
     AdapterVariant,
     AdapterSource,
@@ -350,6 +351,8 @@ export interface FakeAdapterOptions {
     recoverResult?: boolean;
     /** Caps the height in place (`setMaxHeight`). Default false. */
     liveMaxHeight?: boolean;
+    /** Takes a warm handover. Default false. */
+    warmHandover?: boolean;
 }
 
 /** Scriptable {@link PlayerAdapter} for controller specs. */
@@ -392,13 +395,17 @@ export class FakeAdapter implements PlayerAdapter {
             variantSwitching: options.variantSwitching ?? true,
             renderText: options.renderText ?? true,
             liveMaxHeight: options.liveMaxHeight ?? false,
+            warmHandover: options.warmHandover ?? false,
         };
         this.variants = options.variants ?? [];
         this.audioTracks = options.audioTracks ?? [];
         this.recoverResult = options.recoverResult ?? true;
     }
 
-    async loadSource(src: AdapterSource): Promise<void> {
+    /** What the next `loadSource` asked for a warm handover reports; cold when unset. */
+    loadOutcome: AdapterLoadOutcome | undefined;
+
+    async loadSource(src: AdapterSource): Promise<void | AdapterLoadOutcome> {
         this.loads.push(src);
         // As both real adapters do: text tracks belong to the source, and a new
         // source takes them away. A fake that kept them would hide a wrapper
@@ -408,6 +415,7 @@ export class FakeAdapter implements PlayerAdapter {
         // source's (`publishAudioTracks`), with its own default selected. A fake
         // that kept them hid a wrapper that never handed a choice back.
         this.audioTracks = [];
+        if (src.handover === 'warm' && this.loadOutcome) return this.loadOutcome;
     }
 
     destroy(): void {

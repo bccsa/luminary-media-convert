@@ -522,6 +522,11 @@ export interface AdapterCapabilities {
      * pinned by hand stands. Without it a cap is the source's `maxHeight`, applied on the next load.
      */
     liveMaxHeight?: boolean;
+    /**
+     * Takes an {@link AdapterSource.handover} of `'warm'`: the sound playing now carries on while the new source
+     * loads, and the new source takes over once it can show a picture at the playhead.
+     */
+    warmHandover?: boolean;
 }
 
 /** What a data saver starts the adaptive logic from, in bits per second: the lowest rungs. */
@@ -545,6 +550,17 @@ export interface AdapterSource {
      * {@link PlayerSource.recovery} override reaches the adapter that runs it.
      */
     recovery: RecoveryPolicy;
+    /**
+     * `'warm'`: keep the sound playing until the new source can take over without a gap. Asked only of an adapter
+     * with {@link AdapterCapabilities.warmHandover}, which may still load cold (see {@link AdapterLoadOutcome}).
+     */
+    handover?: 'warm';
+}
+
+/** What a `loadSource` asked for a warm handover reports. */
+export interface AdapterLoadOutcome {
+    /** The new source took over already playing, where the sound had got to: there is nothing to put back. */
+    handedOver: boolean;
 }
 
 export interface AdapterVariant {
@@ -698,7 +714,7 @@ export interface ChunkWarmOptions {
 export interface PlayerAdapter {
     readonly capabilities: AdapterCapabilities;
 
-    loadSource(src: AdapterSource): Promise<void>;
+    loadSource(src: AdapterSource): Promise<void | AdapterLoadOutcome>;
     destroy(): void;
 
     /**

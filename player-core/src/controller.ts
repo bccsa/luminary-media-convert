@@ -139,6 +139,8 @@ interface InFlightAttach {
     readAt: number;
     /** It carries an angle change nobody has been told of yet. */
     announce: boolean;
+    /** The sound plays on while the engine takes this source, so the engine's clock and play state stay the truth. */
+    warm: boolean;
     /** Settles when this attach is over, and only after any that superseded it are; never rejects. */
     done: Promise<void>;
 }
@@ -535,6 +537,7 @@ export class PlayerController implements PlayerControllerApi {
             fromEngine: options.fromEngine ?? false,
             readAt: this.handovers,
             announce: options.announce ?? false,
+            warm: false,
             done: new Promise<void>((resolve) => (finished = resolve)),
         };
         this.attaching = attach;
@@ -605,8 +608,6 @@ export class PlayerController implements PlayerControllerApi {
             attach.seekTo = this.adapter.getCurrentTime();
             attach.resume = this.state.playing;
         }
-        const { seekTo, resume } = attach;
-
         // The policy is completed here rather than in the pipeline: it is the
         // controller that resolves a source's overrides, and the adapter that
         // runs the ladder on the result.
@@ -623,16 +624,32 @@ export class PlayerController implements PlayerControllerApi {
             : usable;
         // An in-place cap outlives the load; the engine is told it again for what it now holds.
         if (this.liveCap !== null) this.adapter.setMaxHeight?.(this.liveCap);
+        // Sound to a picture: the sound plays on until the picture can take over (#2702).
+        attach.warm =
+            attach.fromEngine &&
+            this.adapter.capabilities.warmHandover === true &&
+            !this.adapter.capabilities.nativeHls &&
+            this.state.activeAngleId === AUDIO_ONLY_ANGLE_ID &&
+            angleId !== AUDIO_ONLY_ANGLE_ID &&
+            !this.state.live;
         const handover = ++this.handovers;
-        await this.adapter.loadSource({
+        const outcome = await this.adapter.loadSource({
             ...(source ?? munged!.source),
             ...(bandwidth !== undefined
                 ? { bandwidthEstimate: bandwidth }
                 : {}),
             ...(dataSaver ? { dataSaver } : {}),
             recovery: this.policy,
+            ...(attach.warm ? { handover: 'warm' as const } : {}),
         });
         if (generation !== this.generation) return false;
+        // The sound played on meanwhile: where it got to, and whether it still plays, is the engine's to say.
+        if (attach.warm) {
+            attach.seekTo = this.adapter.getCurrentTime();
+            attach.resume = this.state.playing;
+        }
+        const { seekTo, resume } = attach;
+        const handedOver = !!outcome && outcome.handedOver;
         // Superseded while the engine took the source, and a later source has
         // gone in since: the state is left to describe that one. Superseded
         // with nothing handed over since, this source is what the engine holds
@@ -688,13 +705,13 @@ export class PlayerController implements PlayerControllerApi {
 
         // Each load of a live source starts a new timeline, so a carried-over position lands at or past
         // the new live edge and playback waits for segments not yet published; the engine's own live start is right.
-        if (seekTo > 0 && !munged?.isLive) this.adapter.seek(seekTo);
+        if (seekTo > 0 && !munged?.isLive && !handedOver) this.adapter.seek(seekTo);
         attach.placed = true;
         // Superseded, but the engine holds this source until the one replacing
         // it hands over its own: it is described and put where it was, in case
         // that one never lands. It neither plays nor announces.
         if (this.attaching !== attach) return this.yieldToReplacement();
-        if (resume) {
+        if (resume && !handedOver) {
             await this.adapter.play().catch(() => undefined);
             if (generation !== this.generation) return false;
             // Superseded while it was starting to play (a new source aborts the
@@ -962,6 +979,7 @@ export class PlayerController implements PlayerControllerApi {
         const inFlight = this.attaching;
         if (
             !inFlight ||
+            inFlight.warm ||
             (inFlight.fromEngine && inFlight.readAt === this.handovers)
         ) {
             return {
