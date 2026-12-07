@@ -59,6 +59,8 @@ const RUNTIME_EXPORTS = [
     'listQualities',
     'listSegmentUris',
     'loadMaster',
+    'lyricSpans',
+    'lyricSpeaker',
     'lyricText',
     'matchesPreferredLanguage',
     'mungeSource',
