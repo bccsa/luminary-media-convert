@@ -534,7 +534,7 @@ describe('PlayerController — setAngle', () => {
     });
 
     describe('a warm handover', () => {
-        it('is asked for only when leaving audio only for a picture', async () => {
+        it('is asked for between audio only and a picture, either way, and not between two pictures', async () => {
             const { adapter, controller } = setup(multiAngleRoutes, { warmHandover: true });
             await controller.load({ masterUrl: MASTER_URL });
             adapter.emit('playing', undefined);
@@ -543,7 +543,14 @@ describe('PlayerController — setAngle', () => {
             await controller.setAngle(AUDIO_ONLY_ANGLE_ID);
             await controller.setAngle('angle_0');
 
-            expect(adapter.loads.map((load) => load.handover)).toEqual([undefined, undefined, undefined, 'warm']);
+            expect(adapter.loads.map((load) => load.handover)).toEqual([undefined, undefined, 'warm', 'warm']);
+            // Only the load of the sound alone is marked so: its bridge plays it rather than the outgoing picture.
+            expect(adapter.loads.map((load) => load.soundOnly)).toEqual([undefined, undefined, true, undefined]);
+        });
+
+        it('says whether the engine can take one', () => {
+            expect(setup(multiAngleRoutes, { warmHandover: true }).controller.canHandOverWarm).toBe(true);
+            expect(setup(multiAngleRoutes).controller.canHandOverWarm).toBe(false);
         });
 
         it('is never asked of an adapter that cannot take one', async () => {

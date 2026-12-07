@@ -555,6 +555,11 @@ export interface AdapterSource {
      * with {@link AdapterCapabilities.warmHandover}, which may still load cold (see {@link AdapterLoadOutcome}).
      */
     handover?: 'warm';
+    /**
+     * The source is the sound alone, loaded in place of a picture: a warm handover's bridge plays this source rather
+     * than the outgoing one, so no picture is fetched while it carries the sound.
+     */
+    soundOnly?: boolean;
 }
 
 /** What a `loadSource` asked for a warm handover reports. */
@@ -973,6 +978,8 @@ export interface PlayerControllerApi {
     setQuality(id: string | 'auto'): void;
     /** The engine caps the picture's height in place: {@link setMaxHeight} applies at once. */
     readonly canCapInPlace: boolean;
+    /** The engine switches between the sound alone and a picture without a gap in the sound (a warm handover). */
+    readonly canHandOverWarm: boolean;
     /**
      * Caps the picture's height in place (null lifts it), held across loads: the qualities above it leave
      * `state.qualities` at once and ABR stays beneath it; lifting it hands the choice back to Auto. False, and

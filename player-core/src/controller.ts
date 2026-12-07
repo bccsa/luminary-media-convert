@@ -625,13 +625,14 @@ export class PlayerController implements PlayerControllerApi {
             : usable;
         // An in-place cap outlives the load; the engine is told it again for what it now holds.
         if (this.liveCap !== null) this.adapter.setMaxHeight?.(this.liveCap);
-        // Sound to a picture: the sound plays on until the picture can take over (#2702).
+        // Between the sound alone and a picture, either way, the sound plays on until the new source can take over:
+        // to a picture (#2702), and to the sound alone, which stops the picture's downloads without a gap (#2701).
+        const toSound = this.state.activeAngleId !== AUDIO_ONLY_ANGLE_ID && angleId === AUDIO_ONLY_ANGLE_ID;
+        const toPicture = this.state.activeAngleId === AUDIO_ONLY_ANGLE_ID && angleId !== AUDIO_ONLY_ANGLE_ID;
         attach.warm =
             attach.fromEngine &&
-            this.adapter.capabilities.warmHandover === true &&
-            !this.adapter.capabilities.nativeHls &&
-            this.state.activeAngleId === AUDIO_ONLY_ANGLE_ID &&
-            angleId !== AUDIO_ONLY_ANGLE_ID &&
+            this.canHandOverWarm &&
+            (toSound || toPicture) &&
             !this.state.live;
         const handover = ++this.handovers;
         const outcome = await this.adapter.loadSource({
@@ -642,6 +643,7 @@ export class PlayerController implements PlayerControllerApi {
             ...(dataSaver ? { dataSaver } : {}),
             recovery: this.policy,
             ...(attach.warm ? { handover: 'warm' as const } : {}),
+            ...(attach.warm && toSound ? { soundOnly: true } : {}),
         });
         if (generation !== this.generation) return false;
         // The sound played on meanwhile: where it got to, and whether it still plays, is the engine's to say.
@@ -996,6 +998,11 @@ export class PlayerController implements PlayerControllerApi {
             resume: inFlight.resume,
             fromEngine: false,
         };
+    }
+
+    /** The engine carries the sound across a switch between the sound alone and a picture, with no gap. */
+    get canHandOverWarm(): boolean {
+        return this.adapter.capabilities.warmHandover === true && !this.adapter.capabilities.nativeHls;
     }
 
     get canCapInPlace(): boolean {
