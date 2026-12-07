@@ -30,6 +30,7 @@ import {
     type SubtitleTrack,
 } from '../types.js';
 import { collapseAudioGroups } from './audio-groups.js';
+import { preferAudioLanguage } from './preferred-audio.js';
 import {
     buildAudioOnlyMaster,
     canRenderAudioOnly,
@@ -160,6 +161,8 @@ export interface MungeOptions {
      * the one that was chosen.
      */
     selectHeight?: number;
+    /** The language the sound starts in: the served master makes it each audio group's default. */
+    audioLanguage?: string | null;
 }
 
 /** One media playlist read while munging, as it was before the rewrite. */
@@ -623,8 +626,11 @@ export async function mungeSource(
             options.angleId === AUDIO_ONLY_ANGLE_ID
                 ? measureAudioOnlyBandwidth(capped, (uri) => texts.get(uri))
                 : capped;
-        servedMasterText = stripLuminarySessionData(
-            substituteMasterRefs(measured, replacements),
+        servedMasterText = preferAudioLanguage(
+            stripLuminarySessionData(
+                substituteMasterRefs(measured, replacements),
+            ),
+            options.audioLanguage,
         );
         url = ctx.serveStrategy.serve(servedMasterText, PLAYLIST_CONTENT_TYPE);
     }

@@ -591,6 +591,7 @@ export class PlayerController implements PlayerControllerApi {
                               ? undefined
                               : this.source?.maxHeight,
                       selectHeight: this.qualityChoice?.height,
+                      audioLanguage: this.followedAudioLang,
                   },
                   this.context(),
               );
