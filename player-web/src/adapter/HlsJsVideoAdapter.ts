@@ -7,6 +7,7 @@ import {
     type AdapterErrorCategory,
     type AdapterEventMap,
     type AdapterEventName,
+    type AdapterLoadOutcome,
     type AdapterSource,
     type AdapterTextTrack,
     type AdapterVariant,
@@ -27,6 +28,10 @@ import type {
     HlsJsConfig,
     HlsJsVideoElement,
 } from './hlsTypes';
+import { WarmHandover, createSoundBridge, type CreateSoundBridge, type HandoverMedia } from './warmHandover';
+
+/** How far ahead of the playhead the sound bridge waits to come in, in seconds. */
+const BRIDGE_LEAD = 1;
 
 /** The MIME type that routes a source to hls.js; a blob master has no `.m3u8` to infer it from. */
 const HLS_MIME_TYPE = 'application/vnd.apple.mpegurl';
@@ -60,6 +65,16 @@ export function isHlsEngineSupported(): boolean {
     );
 }
 
+/** The end of the buffered range holding the playhead; nought in a gap. */
+function bufferedEndAt(media: HandoverMedia): number {
+    const buffered = media.buffered;
+    const time = media.currentTime;
+    for (let i = 0; buffered && i < buffered.length; i++) {
+        if (time >= buffered.start(i) - 0.1 && time <= buffered.end(i)) return buffered.end(i);
+    }
+    return 0;
+}
+
 function errorCategory(type: string): AdapterErrorCategory {
     if (type === Hls.ErrorTypes.NETWORK_ERROR) return 'network';
     if (type === Hls.ErrorTypes.MEDIA_ERROR) return 'media';
@@ -83,6 +98,10 @@ export interface HlsJsVideoAdapterOptions {
     liveSource?: LivePlaylistSource;
     /** hls.js config merged under the adapter's own, for the settings a host must own. */
     hlsConfig?: HlsJsConfig;
+    /** @internal Test seam: builds the hidden player that carries the sound through a warm handover. */
+    createSoundBridge?: CreateSoundBridge;
+    /** How long a warm handover may take before the source loads cold. Default 15 s. */
+    warmHandoverTimeoutMs?: number;
 }
 
 /**
@@ -99,6 +118,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
         variantSwitching: true,
         renderText: true,
         liveMaxHeight: true,
+        warmHandover: true,
     };
     /** The cap on the picture's height ({@link setMaxHeight}), applied to every hls.js instance as its levels arrive. */
     private maxHeight: number | null = null;
@@ -147,6 +167,8 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
     private destroyed = false;
     private baseConfig: HlsJsConfig | null = null;
     private configKey = '';
+    /** A warm handover under way: see {@link loadWarm}. */
+    private warm: WarmHandover | null = null;
 
     constructor(el: HlsJsVideoElement, options: HlsJsVideoAdapterOptions = {}) {
         this.el = el;
@@ -205,7 +227,130 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
         return this.baseConfig;
     }
 
-    async loadSource(src: AdapterSource): Promise<void> {
+    async loadSource(src: AdapterSource): Promise<void | AdapterLoadOutcome> {
+        // A newer source decides; whoever asked for the one under way is told it did not land.
+        this.cancelWarm();
+        if (src.handover === 'warm' && this.canWarm()) return this.loadWarm(src);
+        this.beginLoad(src);
+    }
+
+    /** Only sound that is playing has anything to keep going. */
+    private canWarm(): boolean {
+        return (
+            !this.destroyed &&
+            typeof document !== 'undefined' &&
+            isHlsEngineSupported() &&
+            this.lastSource !== null &&
+            !this.el.paused &&
+            this.el.readyState >= 2
+        );
+    }
+
+    /**
+     * Loads `src` while a hidden bridge carries the sound through the reload (see {@link WarmHandover}). Falls back to
+     * a cold load from where the sound got to on a timeout, an error, a refused play, or the viewer seeking or pausing.
+     */
+    private async loadWarm(src: AdapterSource): Promise<void | AdapterLoadOutcome> {
+        const playing = this.lastSource!;
+        const key = playing.keyHex ? keyBytes(playing.keyHex) : null;
+        const startAt = this.getCurrentTime() + BRIDGE_LEAD;
+        let warm: WarmHandover;
+        try {
+            const bridge = (this.options.createSoundBridge ?? createSoundBridge)(
+                playing.url,
+                {
+                    ...this.config(),
+                    // The bridge plays the outgoing source, whose key the next one may not share.
+                    loader: createLuminaryLoader({
+                        keyBytes: () => key,
+                        liveSource: () => this.options.liveSource,
+                    }),
+                },
+                startAt
+            );
+            warm = new WarmHandover({
+                visible: this.el as unknown as HandoverMedia,
+                bridge,
+                startAt,
+                frameTarget: () => this.mediaTarget(),
+                loadVisible: async () => {
+                    const reloading = this.nextLoadStart();
+                    this.beginLoad(src);
+                    await reloading;
+                },
+                timeoutMs: this.options.warmHandoverTimeoutMs,
+            });
+        } catch {
+            this.beginLoad(src);
+            return;
+        }
+        this.warm = warm;
+        const detach = this.attachBridgeListeners(warm);
+        const result = await warm.done;
+        detach();
+        if (this.warm === warm) this.warm = null;
+        if (result === 'cancelled' || this.destroyed) return;
+        if (result === 'handed-over') {
+            this.announceHandover();
+            return { handedOver: true };
+        }
+        if (!warm.loadStarted) {
+            const reloading = this.nextLoadStart();
+            this.beginLoad(src);
+            await reloading;
+            if (this.destroyed || this.lastSource !== src) return;
+        }
+        this.seek(warm.endedAt);
+    }
+
+    /** While the bridge has the sound, its clock and play state are the playback's. */
+    private attachBridgeListeners(warm: WarmHandover): () => void {
+        const media = warm.bridge.media;
+        const forward: [string, () => void][] = [
+            [
+                'timeupdate',
+                () => {
+                    this.emit('timeupdate', { currentTime: media.currentTime });
+                    this.emit('progress', { bufferedEnd: bufferedEndAt(media) });
+                },
+            ],
+            ['playing', () => this.emit('playing', undefined)],
+            ['waiting', () => this.emit('waiting', undefined)],
+        ];
+        const listeners = forward.map(([type, handler]): [string, () => void] => [
+            type,
+            () => {
+                if (warm.carrying && !warm.settled) handler();
+            },
+        ]);
+        for (const [type, handler] of listeners) media.addEventListener(type, handler);
+        return () => {
+            for (const [type, handler] of listeners) media.removeEventListener(type, handler);
+        };
+    }
+
+    /** The picture took over playing: the state hears it from the element it now plays on. */
+    private announceHandover(): void {
+        const currentTime = this.getCurrentTime();
+        this.lastProgressTime = currentTime;
+        this.stallSignals.resetBaseline(currentTime);
+        this.emit('durationchange', { duration: this.getDuration() });
+        this.emit('timeupdate', { currentTime });
+        this.emitProgress();
+        this.emit('playing', undefined);
+    }
+
+    private cancelWarm(): void {
+        this.warm?.end('cancelled');
+        this.warm = null;
+    }
+
+    /** The bridge has the sound: the visible element's own events describe a reload, not the playback. */
+    private get carryingSound(): boolean {
+        return !!this.warm && this.warm.carrying && !this.warm.settled;
+    }
+
+    private beginLoad(src: AdapterSource): void {
         this.teardownSource();
         this.lastSource = src;
         this.subtitlesSettled = false;
@@ -230,6 +375,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
             this.el.src = src.url;
             return;
         }
+
 
         if (src.keyHex) {
             if (this.engineKeyHex && this.engineKeyHex !== src.keyHex)
@@ -265,6 +411,8 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
      * restored here.
      */
     async reattach(): Promise<void> {
+        // The ladder rebuilds what the picture plays on; the sound bridge goes, and the picture picks up where it was.
+        this.warm?.end('cold');
         const src = this.lastSource;
         if (this.destroyed || !src) return;
 
@@ -321,6 +469,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
      */
     unload(): void {
         if (this.destroyed) return;
+        this.cancelWarm();
         this.teardownSource();
         this.bindEngine(null);
         this.engineKeyHex = undefined;
@@ -330,14 +479,26 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
     // -- playback -----------------------------------------------------------
 
     async play(): Promise<void> {
+        // The bridge is playing the sound; the picture starts when it reaches it.
+        if (this.carryingSound) return;
         await this.el.play();
     }
 
     pause(): void {
+        const carrying = this.carryingSound;
+        // The handover ends here, and the source loads cold where the sound stopped.
+        this.warm?.end('cold');
         this.el.pause();
+        // The element was paused already, loading: the pause is announced for the bridge.
+        if (carrying) this.emit('pause', undefined);
     }
 
     seek(seconds: number): void {
+        // The viewer's seek ends the handover: the source loads cold, and lands there.
+        if (this.warm && !this.warm.settled) {
+            this.warm.end('cold', seconds);
+            return;
+        }
         this.cancelDeferredSeek();
         if (this.el.readyState === 0) {
             // Nothing to seek in yet. This is the angle-switch path: the wrapper restores the
@@ -380,6 +541,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
      * of this one) would carry the 0 forward.
      */
     getCurrentTime(): number {
+        if (this.warm) return this.warm.position;
         if (this.deferredSeek) return this.deferredSeek.seconds;
         const currentTime = this.el.currentTime;
         return typeof currentTime === 'number' && Number.isFinite(currentTime)
@@ -388,13 +550,18 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
     }
 
     getDuration(): number {
-        const duration = this.el.duration;
+        // Mid-reload the element has no length yet; the sound playing has the same one.
+        const duration =
+            this.carryingSound && !Number.isFinite(this.el.duration)
+                ? this.warm!.bridge.media.duration
+                : this.el.duration;
         return typeof duration === 'number' && Number.isFinite(duration)
             ? duration
             : 0;
     }
 
     setPlaybackRate(rate: number): void {
+        if (this.warm) this.warm.bridge.media.playbackRate = rate;
         this.el.playbackRate = rate;
     }
 
@@ -711,8 +878,13 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
     /** Element events are attached once: the element re-dispatches them across every source. */
     private attachElementListeners(): void {
         const add = (type: string, handler: () => void): void => {
-            this.el.addEventListener(type, handler);
-            this.elementListeners.push([type, handler]);
+            // The engine still has to be bound while the bridge carries the sound.
+            const guarded = (): void => {
+                if (type !== 'loadstart' && this.carryingSound) return;
+                handler();
+            };
+            this.el.addEventListener(type, guarded);
+            this.elementListeners.push([type, guarded]);
         };
         add('timeupdate', () => {
             const currentTime = this.getCurrentTime();
@@ -812,6 +984,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
         data: HlsErrorData
     ): void => {
         if (!data.fatal) return;
+        this.warm?.end('cold');
         this.ladder.note({
             category: errorCategory(data.type),
             fatal: true,
@@ -938,6 +1111,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
     destroy(): void {
         if (this.destroyed) return;
         this.destroyed = true;
+        this.cancelWarm();
         this.teardownSource();
         this.ladder.destroy();
         this.bindEngine(null);

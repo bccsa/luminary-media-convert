@@ -532,6 +532,70 @@ describe('PlayerController — setAngle', () => {
         await controller.setAngle('angle_0');
         expect(adapter.loads).toHaveLength(1);
     });
+
+    describe('a warm handover', () => {
+        it('is asked for only when leaving audio only for a picture', async () => {
+            const { adapter, controller } = setup(multiAngleRoutes, { warmHandover: true });
+            await controller.load({ masterUrl: MASTER_URL });
+            adapter.emit('playing', undefined);
+
+            await controller.setAngle('angle_1');
+            await controller.setAngle(AUDIO_ONLY_ANGLE_ID);
+            await controller.setAngle('angle_0');
+
+            expect(adapter.loads.map((load) => load.handover)).toEqual([undefined, undefined, undefined, 'warm']);
+        });
+
+        it('is never asked of an adapter that cannot take one', async () => {
+            const { adapter, controller } = setup(multiAngleRoutes);
+            await controller.load({ masterUrl: MASTER_URL });
+            await controller.setAngle(AUDIO_ONLY_ANGLE_ID);
+            await controller.setAngle('angle_0');
+
+            expect(adapter.loads.every((load) => load.handover === undefined)).toBe(true);
+        });
+
+        it('neither seeks nor plays once the picture has taken over', async () => {
+            const { adapter, controller } = setup(multiAngleRoutes, { warmHandover: true });
+            await controller.load({ masterUrl: MASTER_URL });
+            adapter.emit('playing', undefined);
+            await controller.setAngle(AUDIO_ONLY_ANGLE_ID);
+            adapter.advanceTo(20);
+            adapter.seeks.splice(0);
+            const plays = adapter.playCount;
+
+            adapter.loadOutcome = { handedOver: true };
+            const changed = vi.fn();
+            controller.on('angle-changed', changed);
+            await controller.setAngle('angle_0');
+
+            expect(adapter.seeks).toEqual([]);
+            expect(adapter.playCount).toBe(plays);
+            expect(controller.getState().activeAngleId).toBe('angle_0');
+            expect(changed).toHaveBeenCalledWith({ angleId: 'angle_0' });
+        });
+
+        it('falls back to where the sound got to when the adapter loads cold', async () => {
+            const { adapter, controller } = setup(multiAngleRoutes, { warmHandover: true });
+            await controller.load({ masterUrl: MASTER_URL });
+            adapter.emit('playing', undefined);
+            await controller.setAngle(AUDIO_ONLY_ANGLE_ID);
+            adapter.advanceTo(20);
+            adapter.seeks.splice(0);
+            const plays = adapter.playCount;
+
+            const loadSource = adapter.loadSource.bind(adapter);
+            adapter.loadSource = async (src) => {
+                await loadSource(src);
+                // The sound played on while the adapter tried, and gave up.
+                adapter.currentTime = 31;
+            };
+            await controller.setAngle('angle_0');
+
+            expect(adapter.seeks).toEqual([31]);
+            expect(adapter.playCount).toBe(plays + 1);
+        });
+    });
 });
 
 /**

@@ -111,6 +111,12 @@ export interface ThumbnailSidecar {
     url: string;
 }
 
+/** The loudness curve (`waveform.json`) beside the master, for a host that draws a waveform to scrub by. */
+export interface WaveformSidecar {
+    /** Absolute URL of the plaintext `waveform.json`. */
+    url: string;
+}
+
 export interface PlayerSource {
     /** URL of the (possibly multi-angle, possibly LMCENC-encrypted) master playlist. */
     masterUrl: string;
@@ -212,6 +218,11 @@ export interface PlayerSource {
          * player does not.
          */
         thumbnails?: ThumbnailSidecar;
+        /**
+         * Carried for the host's own UI and for engines that draw their own controls: the player never
+         * fetches it. A file that is not there means no waveform.
+         */
+        waveform?: WaveformSidecar;
     };
     poll?: PollPolicy;
     recovery?: Partial<RecoveryPolicy>;
@@ -267,6 +278,11 @@ export interface Angle {
      * master states none, never `[]`; never set on the synthesized angles.
      */
     characteristics?: string[];
+    /**
+     * On the Audio-only angle: how many audio rendition groups (bitrates) its
+     * rendering offers. Only that rendering lets an engine choose among them.
+     */
+    soundTiers?: number;
 }
 
 /**
@@ -506,6 +522,11 @@ export interface AdapterCapabilities {
      * pinned by hand stands. Without it a cap is the source's `maxHeight`, applied on the next load.
      */
     liveMaxHeight?: boolean;
+    /**
+     * Takes an {@link AdapterSource.handover} of `'warm'`: the sound playing now carries on while the new source
+     * loads, and the new source takes over once it can show a picture at the playhead.
+     */
+    warmHandover?: boolean;
 }
 
 /** What a data saver starts the adaptive logic from, in bits per second: the lowest rungs. */
@@ -529,6 +550,17 @@ export interface AdapterSource {
      * {@link PlayerSource.recovery} override reaches the adapter that runs it.
      */
     recovery: RecoveryPolicy;
+    /**
+     * `'warm'`: keep the sound playing until the new source can take over without a gap. Asked only of an adapter
+     * with {@link AdapterCapabilities.warmHandover}, which may still load cold (see {@link AdapterLoadOutcome}).
+     */
+    handover?: 'warm';
+}
+
+/** What a `loadSource` asked for a warm handover reports. */
+export interface AdapterLoadOutcome {
+    /** The new source took over already playing, where the sound had got to: there is nothing to put back. */
+    handedOver: boolean;
 }
 
 export interface AdapterVariant {
@@ -682,7 +714,7 @@ export interface ChunkWarmOptions {
 export interface PlayerAdapter {
     readonly capabilities: AdapterCapabilities;
 
-    loadSource(src: AdapterSource): Promise<void>;
+    loadSource(src: AdapterSource): Promise<void | AdapterLoadOutcome>;
     destroy(): void;
 
     /**
@@ -872,6 +904,18 @@ export interface ServeStrategy {
      * shell it has to happen while JavaScript is frozen.
      */
     serveLive?(spec: LivePlaylistSpec): string;
+    /**
+     * An address now for content handed over later, through the returned `fill`. Present only where the engine
+     * waits for an address of the source being loaded that has not arrived yet: the pipeline then hands over the
+     * master once the first media playlist is read, and the rest follow as they arrive.
+     */
+    reserve?(contentType: string): ReservedServe;
+}
+
+/** An address {@link ServeStrategy.reserve} minted, and how its content reaches it. */
+export interface ReservedServe {
+    url: string;
+    fill(content: string | Uint8Array): void;
 }
 
 // ---------------------------------------------------------------------------
