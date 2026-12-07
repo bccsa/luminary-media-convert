@@ -134,6 +134,32 @@ describe('a warm handover', () => {
         expect(adapter.getCurrentTime()).toBe(13.5);
     });
 
+    it('to the sound alone, plays that sound on the bridge, so the picture stops downloading at once', async () => {
+        await adapter.loadSource(adapterSource({ url: 'blob:video' }));
+        el.currentTime = 10;
+        el.readyState = 4;
+        el.paused = false;
+        const loading = adapter.loadSource(
+            adapterSource({ url: 'blob:audio', handover: 'warm', soundOnly: true })
+        );
+
+        // The incoming sound, not the outgoing picture, from a little ahead of the playhead.
+        expect(bridges[0]).toMatchObject({ url: 'blob:audio', startAt: 11 });
+        expect(el.source).toMatchObject({ src: 'blob:video' });
+
+        await carrying();
+        expect(el.source).toMatchObject({ src: 'blob:audio' });
+        el.readyState = 4;
+        el.dispatchEvent(new Event('loadedmetadata'));
+        await vi.advanceTimersByTimeAsync(0);
+        // No picture to wait for: the element takes over once it can play where it waits.
+        bridges[0]!.media.currentTime = el.currentTime;
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(el.play).toHaveBeenCalled();
+        await expect(loading).resolves.toEqual({ handedOver: true });
+        expect(bridges[0]!.destroy).toHaveBeenCalled();
+    });
+
     it("speaks for the bridge while it has the sound, not for the element's reload", async () => {
         await playingSound(10);
         void adapter.loadSource(

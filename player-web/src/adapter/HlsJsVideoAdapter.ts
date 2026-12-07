@@ -251,7 +251,8 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
      * a cold load from where the sound got to on a timeout, an error, a refused play, or the viewer seeking or pausing.
      */
     private async loadWarm(src: AdapterSource): Promise<void | AdapterLoadOutcome> {
-        const playing = this.lastSource!;
+        // To the sound alone, the bridge plays that sound, so the outgoing picture stops downloading at once.
+        const playing = src.soundOnly ? src : this.lastSource!;
         const key = playing.keyHex ? keyBytes(playing.keyHex) : null;
         const startAt = this.getCurrentTime() + BRIDGE_LEAD;
         let warm: WarmHandover;
@@ -260,7 +261,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
                 playing.url,
                 {
                     ...this.config(),
-                    // The bridge plays the outgoing source, whose key the next one may not share.
+                    // The bridge's source may not share the key of the one the visible element loads.
                     loader: createLuminaryLoader({
                         keyBytes: () => key,
                         liveSource: () => this.options.liveSource,
