@@ -562,6 +562,42 @@ describe('recovery', () => {
 });
 
 describe('stalls', () => {
+    const stalledEngine = async () => {
+        vi.useFakeTimers();
+        const engine = fakeEngine();
+        el.engine = engine;
+        await adapter.loadSource(adapterSource());
+        el.dispatchEvent(new Event('loadstart'));
+        engine.emit(Hls.Events.ERROR, { fatal: false, type: 'mediaError', details: Hls.ErrorDetails.BUFFER_STALLED_ERROR });
+        return engine;
+    };
+
+    it('feeds a stall that lasts 10 s into the recovery ladder, starting with hls.js\'s own reload', async () => {
+        const engine = await stalledEngine();
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(engine.startLoad).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(engine.startLoad).toHaveBeenCalledOnce();
+    });
+
+    it('keeps climbing while the stall lasts: a re-attach, then a rebuild of the source as wedged', async () => {
+        await stalledEngine();
+        const reloads = events(adapter, 'reload-requested');
+        await vi.advanceTimersByTimeAsync(10_000 + 10_000 + 2_100);
+        expect(engineConfig().engineGeneration).toBe(1);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(reloads[0]?.[1]).toMatchObject({ reason: 'wedged' });
+    });
+
+    it('feeds nothing when the playhead moves again in time', async () => {
+        const engine = await stalledEngine();
+        await vi.advanceTimersByTimeAsync(5_000);
+        el.currentTime = 3;
+        el.dispatchEvent(new Event('timeupdate'));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(engine.startLoad).not.toHaveBeenCalled();
+    });
+
     it('reports one, and its end when the playhead moves', () => {
         const engine = fakeEngine();
         el.engine = engine;

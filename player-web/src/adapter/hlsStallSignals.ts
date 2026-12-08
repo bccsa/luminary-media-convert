@@ -8,22 +8,29 @@ const STALL_DETAILS = new Set<string>([
     Hls.ErrorDetails.BUFFER_SEEK_OVER_HOLE,
 ]);
 
+/** A stall still unbroken after this long is taken to be wedged, and again each time this passes. */
+export const WEDGED_AFTER_MS = 10_000;
+
 export interface HlsStallSignalHooks {
     /** Stall state changed. */
     onStalled: (stalled: boolean) => void;
+    /** The stall has lasted {@link WEDGED_AFTER_MS}; raised again each time it lasts that long more. */
+    onWedged?: () => void;
 }
 
 /**
  * Stall detection, as hls.js reports it.
  *
- * hls.js's gap controller nudges a stuck playhead up to `nudgeMaxRetry` times and then raises a
- * fatal `BUFFER_STALLED_ERROR`, which reaches the recovery ladder as an ordinary fatal error — so
- * there is no strike counting here, unlike the VHS version.
+ * hls.js's gap controller nudges a stuck playhead and, after `nudgeMaxRetry` nudges, raises a fatal
+ * `BUFFER_STALLED_ERROR`, which reaches the recovery ladder as an ordinary fatal error. With nothing
+ * buffered ahead there is no gap to nudge over: segments that fail to load only raise non-fatal
+ * errors, and the stall never turns fatal. So a stall that lasts is reported as wedged.
  */
 export class HlsStallSignals {
     private engine: HlsEngine | null = null;
     private stalled = false;
     private lastTime = 0;
+    private wedgeTimer: ReturnType<typeof setInterval> | null = null;
 
     constructor(private readonly hooks: HlsStallSignalHooks) {}
 
@@ -66,6 +73,10 @@ export class HlsStallSignals {
     private setStalled(stalled: boolean): void {
         if (this.stalled === stalled) return;
         this.stalled = stalled;
+        if (this.wedgeTimer !== null) clearInterval(this.wedgeTimer);
+        this.wedgeTimer = stalled
+            ? setInterval(() => this.hooks.onWedged?.(), WEDGED_AFTER_MS)
+            : null;
         this.hooks.onStalled(stalled);
     }
 }
