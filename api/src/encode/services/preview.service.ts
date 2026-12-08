@@ -15,7 +15,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { join } from 'path';
 import { existsSync } from 'fs';
-import { mkdir, open, readdir, rename, rm, stat } from 'fs/promises';
+import { mkdir, open, readdir, rename, rm, rmdir, stat } from 'fs/promises';
 import type { ReadStream } from 'fs';
 import { SessionService } from './session.service.js';
 import {
@@ -430,6 +430,7 @@ export class PreviewService {
             this.logger.log(
                 `Preview of ${sessionId} dropped: the session was deleted while it was being built`
             );
+            await this.removeDeletedPreview(sessionId, previewRoot);
             return;
         }
 
@@ -643,6 +644,7 @@ export class PreviewService {
             return null;
         }
 
+        if (this.states.get(sessionId) !== state) return null;
         const made = await this.openSegment(segPath);
         if (made) state.madeSegment = true;
         if (!made) {
@@ -736,6 +738,20 @@ export class PreviewService {
         return state.segmentBoundaries.length > 0
             ? state.segmentBoundaries.length
             : Math.ceil(state.duration / SEGMENT_DURATION);
+    }
+
+    /**
+     * Removes the preview folder of a session deleted while its preview was
+     * still being written, and the session's folder when that was all it held:
+     * the build's `mkdir` makes both again after the delete removed them.
+     */
+    private async removeDeletedPreview(
+        sessionId: string,
+        previewRoot: string
+    ): Promise<void> {
+        await rm(previewRoot, { recursive: true, force: true }).catch(() => {});
+        // Fails, as it should, on a folder that still holds anything.
+        await rmdir(join(this.workDir, sessionId)).catch(() => {});
     }
 
     async destroy(sessionId: string): Promise<void> {
@@ -1572,6 +1588,14 @@ export class PreviewService {
         } finally {
             releaseEncoderSession();
             this.releaseSlot();
+            // Deleted while this ran: what it wrote went into a folder the
+            // delete had already removed, and nothing else would.
+            if (this.states.get(state.sessionId) !== state) {
+                await this.removeDeletedPreview(
+                    state.sessionId,
+                    state.previewRoot
+                );
+            }
         }
 
         return outputPath;

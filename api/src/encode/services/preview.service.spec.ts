@@ -15,6 +15,7 @@ const {
     mockWriteFile,
     mockStat,
     mockRename,
+    mockRmdir,
 } = vi.hoisted(() => ({
     mockExecFile: vi.fn(),
     mockExistsSync: vi.fn(),
@@ -25,6 +26,7 @@ const {
     mockWriteFile: vi.fn(),
     mockStat: vi.fn(),
     mockRename: vi.fn(),
+    mockRmdir: vi.fn(),
 }));
 
 vi.mock('child_process', async (importOriginal) => {
@@ -51,6 +53,7 @@ vi.mock('fs/promises', async (importOriginal) => {
         writeFile: mockWriteFile,
         stat: mockStat,
         rename: mockRename,
+        rmdir: mockRmdir,
         // A segment is opened before it is read. The handle answers from the
         // same mocks a path does, so a test sets up a file one way for both.
         open: vi.fn(async (path: string) => {
@@ -1449,6 +1452,86 @@ describe('PreviewService', () => {
             await service.destroy('nonexistent');
 
             expect(mockRm).not.toHaveBeenCalled();
+        });
+
+        const hevcProbe = () =>
+            makeProbe({
+                videoTracks: [
+                    {
+                        index: 0,
+                        codec: 'hevc',
+                        width: 1920,
+                        height: 1080,
+                        bitrateKbps: 5000,
+                        frameRate: 30,
+                    },
+                ],
+            });
+        const previewRoot = expect.stringMatching(/[/\\]s1[/\\]preview$/);
+
+        it('leaves no preview folder behind for a session deleted while its preview is built', async () => {
+            sessionService = makeSessionService({
+                filePath: '/tmp/work/video.mp4',
+                probeResult: hevcProbe(),
+            });
+            service = new PreviewService(sessionService, makeFfmpegService());
+            // The build makes its folder only after the delete removed the
+            // session's: a mkdir that lands late makes it again.
+            let made!: () => void;
+            mockMkdir.mockImplementationOnce(
+                () => new Promise<void>((resolve) => (made = resolve))
+            );
+            mockRm.mockReset();
+            mockRm.mockResolvedValue(undefined);
+            mockRmdir.mockReset();
+            mockRmdir.mockResolvedValue(undefined);
+
+            const build = service.ensureReady('s1');
+            await service.destroy('s1');
+            sessionService.get.mockReturnValue(null);
+            made();
+
+            expect(await build).toBe(false);
+            expect(mockRm).toHaveBeenCalledWith(previewRoot, {
+                recursive: true,
+                force: true,
+            });
+            expect(mockRmdir).toHaveBeenCalledWith(
+                expect.stringMatching(/[/\\]s1$/)
+            );
+        });
+
+        it("removes a segment that a deleted session's extraction wrote after the delete", async () => {
+            sessionService = makeSessionService({
+                filePath: '/tmp/work/video.mp4',
+                probeResult: hevcProbe(),
+            });
+            service = new PreviewService(sessionService, makeFfmpegService());
+            await service.init('s1');
+            mockExecFile.mockReset();
+            mockExistsSync.mockReturnValue(false);
+            mockMkdir.mockResolvedValue(undefined);
+            mockRename.mockResolvedValue(undefined);
+            let finish!: () => void;
+            mockExecFile.mockImplementation((...args: any[]) => {
+                const cb = args[args.length - 1];
+                new Promise<void>((resolve) => (finish = resolve)).then(() =>
+                    cb(null, { stdout: '', stderr: '' })
+                );
+            });
+
+            const segment = service.getSegmentStream('s1', 0, 0);
+            await new Promise((r) => setTimeout(r, 10));
+            await service.destroy('s1');
+            mockRm.mockReset();
+            mockRm.mockResolvedValue(undefined);
+            finish();
+
+            expect(await segment).toBeNull();
+            expect(mockRm).toHaveBeenCalledWith(previewRoot, {
+                recursive: true,
+                force: true,
+            });
         });
 
         it('should handle rm failure gracefully', async () => {
