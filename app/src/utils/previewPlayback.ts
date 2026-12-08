@@ -214,7 +214,9 @@ function videoProblem(
     // The browser shows a turned picture as stored, on its side; the
     // conversion turns it.
     if (track.rotation) return 'Rotated video';
-    const pixFmt = track.pixFmt;
+    // A probe that did not report it is taken to be the common H.264, as the
+    // encoder takes it when it copies the stream into a converted preview.
+    const pixFmt = track.pixFmt ?? (codec === 'h264' ? 'yuv420p' : undefined);
     const eightBit = !!pixFmt && EIGHT_BIT_420.has(pixFmt);
     const tenBit = !!pixFmt && TEN_BIT_420.has(pixFmt);
     switch (codec) {

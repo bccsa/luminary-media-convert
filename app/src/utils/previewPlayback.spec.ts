@@ -253,7 +253,7 @@ describe('previewPlayability', () => {
         });
     });
 
-    it('converts a stream whose pixel format the probe did not report', () => {
+    it('plays H.264 whose pixel format the probe did not report, as the encoder copies it', () => {
         expect(
             previewPlayability(
                 probe(
@@ -263,8 +263,24 @@ describe('previewPlayability', () => {
                 ),
                 chromium
             )
-        ).toEqual({ direct: false, reason: 'Unknown-format H.264 video' });
+        ).toEqual({ direct: true });
     });
+
+    it.each(['hevc', 'vp9'])(
+        'converts %s whose pixel format the probe did not report',
+        (codec) => {
+            expect(
+                previewPlayability(
+                    probe(
+                        codec === 'vp9' ? 'matroska,webm' : MP4,
+                        [{ ...video(codec), pixFmt: undefined }],
+                        [audio(codec === 'vp9' ? 'opus' : 'aac')]
+                    ),
+                    { ...chromium, hevc: true, hevc10: true }
+                ).direct
+            ).toBe(false);
+        }
+    );
 
     it('converts a probe that names no container', () => {
         expect(
