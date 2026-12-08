@@ -70,6 +70,11 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 
 import { PreviewService } from './preview.service.js';
+import {
+    MAX_HARDWARE_SESSIONS,
+    ladderSessionCap,
+    resetEncoderSessions,
+} from './encoder-sessions.js';
 import { FfmpegService } from './ffmpeg.service.js';
 import type { ProbeResult } from './probe.service.js';
 
@@ -2822,5 +2827,159 @@ describe('PreviewService — audio that starts after the segment does', () => {
 
         expect(args).not.toContain('-filter_complex');
         expect(args).toContain('0:a:2');
+    });
+});
+
+/**
+ * A copied preview whose boundaries were worked out from the probe's keyframe
+ * interval, on a transport stream whose clock starts an hour in.
+ */
+describe('PreviewService — a computed copy layout', () => {
+    const CLOCK_START = 3600;
+    /** First-packet times, consumed in call order: the source's, then each segment's. */
+    let landings: (number | null)[] = [];
+    let sessionService: any;
+    let ffmpeg: any;
+
+    async function makeComputedService() {
+        mockExecFile.mockReset();
+        mockExecFile.mockImplementation((...args: any[]) => {
+            const argv: string[] = args[1] ?? [];
+            const cb = args[args.length - 1];
+            if (argv.includes('format=start_time')) {
+                cb(null, { stdout: `${CLOCK_START}\n`, stderr: '' });
+            } else if (argv.includes('packet=pts_time')) {
+                const next = landings.shift();
+                cb(null, {
+                    stdout: next == null ? '' : `${next}\n`,
+                    stderr: '',
+                });
+            } else {
+                cb(null, { stdout: '', stderr: '' });
+            }
+        });
+        mockMkdir.mockResolvedValue(undefined);
+        mockRename.mockResolvedValue(undefined);
+        mockRm.mockResolvedValue(undefined);
+        mockExistsSync.mockReturnValue(false);
+        sessionService = makeSessionService({
+            filePath: '/tmp/broadcast.ts',
+            probeResult: makeProbe({
+                duration: 20,
+                videoTracks: [
+                    {
+                        index: 0,
+                        codec: 'h264',
+                        width: 854,
+                        height: 480,
+                        bitrateKbps: 2000,
+                        // A keyframe every 2 s: segments of two intervals.
+                        frameRate: 25,
+                        gopFrames: 50,
+                        gopRegular: true,
+                    },
+                ],
+            }),
+        });
+        ffmpeg = makeFfmpegService();
+        const service = new PreviewService(sessionService, ffmpeg);
+        landings = [CLOCK_START];
+        await service.init('s1');
+        mockExecFile.mockClear();
+        return service;
+    }
+
+    const ffmpegCalls = () =>
+        (mockExecFile.mock.calls as unknown[][])
+            .map((c) => c[1] as string[])
+            .filter((argv) => argv.includes('-c:v') || argv.includes('-c:a'));
+    const values = (argv: string[], flag: string) =>
+        argv.flatMap((a, i) => (a === flag ? [parseFloat(argv[i + 1])] : []));
+
+    afterEach(() => {
+        landings = [];
+        resetEncoderSessions();
+    });
+
+    it("counts a copy seek from the start of the file, not on the source's clock", async () => {
+        const service = await makeComputedService();
+        // Segment 1 is 3604–3608 s on the source's clock; the aimed seek lands on it.
+        landings = [3604];
+
+        await service.getSegmentStream('s1', 0, 1);
+
+        const [argv] = ffmpegCalls();
+        expect(
+            argv.slice(argv.indexOf('-c:v'), argv.indexOf('-c:v') + 2)
+        ).toEqual(['-c:v', 'copy']);
+        // Video aimed a 2 s interval and half a frame past the boundary;
+        // audio at the boundary itself. Both an hour less than the clock says.
+        const [video, audio] = values(argv, '-ss');
+        expect(video).toBeCloseTo(6.02, 3);
+        expect(audio).toBeCloseTo(4, 3);
+        // `-to` is absolute under -copyts and stays on the source's clock.
+        expect(values(argv, '-to')).toEqual([3608]);
+    });
+
+    describe('a segment that does not land on its boundary', () => {
+        /** Keyframes read off the file: segment 1 starts at 3607 s. */
+        const SCANNED = [3600, 3603, 3607, 3611, 3615];
+
+        /** The source turned out to keep no fixed interval: segment 1 lands a second late, every try. */
+        async function offCadence(scan: () => Promise<number[]>) {
+            const service = await makeComputedService();
+            // The rebuild starts as soon as the segment fails.
+            ffmpeg.scanKeyframeGrid.mockImplementation(scan);
+            landings = [3605, 3605, 3605];
+            expect(await service.getSegmentStream('s1', 0, 1)).toBeNull();
+            return service;
+        }
+
+        it('lays the playlist out again from a scan, numbered past the old one', async () => {
+            const service = await offCadence(async () => SCANNED);
+
+            expect(await service.ensureReady('s1')).toBe(true);
+
+            expect(ffmpeg.scanKeyframeGrid).toHaveBeenCalledTimes(1);
+            const playlist = service.getPlaylist('s1', 'tok', 0)!;
+            // Four segments, cut at the scanned keyframes 3600, 3607, 3611
+            // and 3615 s: five would be the fixed grid of a transcode.
+            expect(playlist.match(/segment\d+\.ts/g)).toEqual([
+                'segment1000000.ts',
+                'segment1000001.ts',
+                'segment1000002.ts',
+                'segment1000003.ts',
+            ]);
+        });
+
+        it('refuses a segment number from the playlist it replaced, and serves the new ones', async () => {
+            const service = await offCadence(async () => SCANNED);
+            await service.ensureReady('s1');
+            mockExecFile.mockClear();
+
+            expect(await service.getSegmentStream('s1', 0, 1)).toBeNull();
+            expect(ffmpegCalls()).toHaveLength(0);
+
+            landings = [3607];
+            await service.getSegmentStream('s1', 0, 1_000_001);
+            const [argv] = ffmpegCalls();
+            // The audio seeks to the scanned boundary, counted from the start of the file.
+            expect(values(argv, '-ss')[1]).toBeCloseTo(7, 3);
+        });
+
+        it('transcodes instead when the scan finds no keyframes', async () => {
+            const service = await offCadence(async () => {
+                throw new Error('scan failed');
+            });
+
+            expect(await service.ensureReady('s1')).toBe(true);
+            mockExecFile.mockClear();
+            await service.getSegmentStream('s1', 0, 1_000_001);
+
+            const [argv] = ffmpegCalls();
+            expect(argv[argv.indexOf('-c:v') + 1]).not.toBe('copy');
+            // A transcoding preview holds an encoder session back from the ladder.
+            expect(ladderSessionCap('other')).toBe(MAX_HARDWARE_SESSIONS - 1);
+        });
     });
 });

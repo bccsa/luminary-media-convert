@@ -1098,9 +1098,13 @@ export class PreviewService {
     ): SegmentBoundary[] {
         if (keyframes.length === 0) return [];
         const boundaries: SegmentBoundary[] = [];
-        let start = keyframes[0];
+        const first = keyframes[0];
+        let start = first;
         for (const keyframe of keyframes.slice(1)) {
-            if (keyframe < SEGMENT_DURATION * (boundaries.length + 1)) continue;
+            // Counted from the first keyframe: the scan is on the source's
+            // clock, which starts hours in on a broadcast recording.
+            if (keyframe - first < SEGMENT_DURATION * (boundaries.length + 1))
+                continue;
             boundaries.push({ start, duration: keyframe - start });
             start = keyframe;
         }
