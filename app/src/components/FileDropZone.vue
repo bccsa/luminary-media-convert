@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
+import { MEDIA_FILE_ACCEPT } from './mediaFileTypes';
 
 const emit = defineEmits<{ 'update:file': [file: File | null] }>();
 
@@ -56,7 +57,7 @@ function clear() {
             ref="fileInput"
             type="file"
             class="hidden"
-            accept="video/*,audio/*"
+            :accept="MEDIA_FILE_ACCEPT"
             @change="onInputChange"
         />
 
