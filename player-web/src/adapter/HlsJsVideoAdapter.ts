@@ -175,6 +175,12 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
         this.options = options;
         this.stallSignals = new HlsStallSignals({
             onStalled: (stalled) => this.emit('stalled', { stalled }),
+            // Segments that keep failing only raise non-fatal errors, so the ladder hears of them here.
+            onWedged: () =>
+                this.ladder.note(
+                    { category: 'network', fatal: true, detail: 'stalled' },
+                    'wedged'
+                ),
         });
         // The real policy arrives with the first source; until then the published defaults.
         this.ladder = new RecoveryLadder(DEFAULT_RECOVERY_POLICY, {
