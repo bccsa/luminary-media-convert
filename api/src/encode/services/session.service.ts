@@ -151,10 +151,10 @@ export interface Session {
     stopped?: boolean;
     /**
      * How many encoder sessions this session's ladder plans its waves around,
-     * decided when its first encode starts (see `ladderSessionCap`) and kept:
-     * a continued encode has to plan the same waves as the run it continues.
-     * Absent on a session that has not encoded, or that did before this was
-     * recorded, which means every session.
+     * decided whenever an encode starts afresh (see `ladderSessionCap`) and
+     * kept for its continues: a continued encode has to plan the same waves
+     * as the run it continues. Absent on a session that has not encoded, or
+     * that did before this was recorded, which means every session.
      */
     encoderSessionCap?: number;
     segmentFormat?: SegmentFormat;

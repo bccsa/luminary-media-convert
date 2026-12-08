@@ -635,7 +635,10 @@ export class EncodeService implements OnModuleInit {
                 // waves where the session's config would not.
                 const waves =
                     encodeConfig.type === 'video'
-                        ? this.ffmpegService.waveLayout(encodeConfig)
+                        ? this.ffmpegService.waveLayout(
+                              encodeConfig,
+                              session.encoderSessionCap
+                          )
                         : [];
                 // Run FFmpeg — pipeline polls for segments in the background
                 encodeResult = await this.ffmpegService.encode({
@@ -1079,21 +1082,17 @@ export class EncodeService implements OnModuleInit {
         const previous = await store.readState();
         const attempt = previous ? previous.attempt + 1 : 0;
 
-        // Decided once per session and kept, because the waves a continue
-        // skips are the waves the run before it planned. A session with a run
-        // behind it and no cap recorded encoded before this was recorded, with
-        // every session.
-        if (session.encoderSessionCap === undefined) {
-            const cap = previous
-                ? MAX_HARDWARE_SESSIONS
-                : ladderSessionCap(session.id);
-            this.sessionService.setEncoderSessionCap(session.id, cap);
-            session.encoderSessionCap = cap;
-            if (cap < MAX_HARDWARE_SESSIONS) {
-                this.logger.log(
-                    `Session ${session.id}: keeping one encoder session free for the preview`
-                );
-            }
+        // A continue skips the waves the run before it planned, so it keeps
+        // that run's cap; a run that starts over decides again, below. A run
+        // behind a session with no cap recorded planned with every session.
+        if (!previous) {
+            this.decideEncoderSessionCap(session);
+        } else if (session.encoderSessionCap === undefined) {
+            this.sessionService.setEncoderSessionCap(
+                session.id,
+                MAX_HARDWARE_SESSIONS
+            );
+            session.encoderSessionCap = MAX_HARDWARE_SESSIONS;
         }
 
         // Cleared until this run fails and works out a new one.
@@ -1156,6 +1155,7 @@ export class EncodeService implements OnModuleInit {
         }
 
         if (next && layout && previous) {
+            const planned = layout;
             const refusal =
                 resumeRefusal(previous, next) ??
                 (encryptionKey && !previous.ivHex
@@ -1168,7 +1168,7 @@ export class EncodeService implements OnModuleInit {
                     duration > 0
                         ? (this.continuation(
                               store,
-                              layout,
+                              planned,
                               session,
                               countPending
                           )?.doneSec ?? 0) / duration
@@ -1180,7 +1180,7 @@ export class EncodeService implements OnModuleInit {
             }
             const c = refusal
                 ? null
-                : this.continuation(store, layout, session);
+                : this.continuation(store, planned, session);
             const continued =
                 !!c &&
                 (await store
@@ -1197,8 +1197,8 @@ export class EncodeService implements OnModuleInit {
             if (c && continued) {
                 this.logger.log(
                     `Session ${session.id}: continuing, attempt ${attempt}: ` +
-                        (layout.length > 1
-                            ? `${c.plan.skip} of ${layout.length} wave(s) already in storage, `
+                        (planned.length > 1
+                            ? `${c.plan.skip} of ${planned.length} wave(s) already in storage, `
                             : '') +
                         (c.resume
                             ? `restarting at segment ${c.resume.startNumber} (${c.resume.fromSec.toFixed(1)}s)`
@@ -1209,7 +1209,7 @@ export class EncodeService implements OnModuleInit {
                     attempt,
                     ivHex: previous.ivHex,
                     recording: true,
-                    layout,
+                    layout: planned,
                     skipWaves: c.plan.skip,
                     records: c.records,
                     doneFraction:
@@ -1249,7 +1249,7 @@ export class EncodeService implements OnModuleInit {
                               },
                           }
                         : {}),
-                    ...(layout.length === 1
+                    ...(planned.length === 1
                         ? c.resume
                             ? { ffmpegResume: c.resume }
                             : {}
@@ -1266,6 +1266,22 @@ export class EncodeService implements OnModuleInit {
                     refusal ?? 'nothing in storage to continue from'
                 })`
             );
+        }
+
+        // Nothing of the run before is reused, so neither is its cap. The
+        // waves recorded for a later continue are the ones this run plans.
+        if (previous) {
+            this.decideEncoderSessionCap(session);
+            if (next && layout) {
+                layout = this.ffmpegService.waveLayout(
+                    config,
+                    session.encoderSessionCap
+                );
+                next = {
+                    ...next,
+                    videoStreams: layout.flatMap((w) => w.videoStreams),
+                };
+            }
         }
 
         const ivHex = encryptionKey
@@ -1433,6 +1449,18 @@ export class EncodeService implements OnModuleInit {
             return;
         }
         locked.catch(warn);
+    }
+
+    /** Records the encoder sessions a run that starts afresh plans its waves around (see `ladderSessionCap`). */
+    private decideEncoderSessionCap(session: Session): void {
+        const cap = ladderSessionCap(session.id);
+        this.sessionService.setEncoderSessionCap(session.id, cap);
+        session.encoderSessionCap = cap;
+        if (cap < MAX_HARDWARE_SESSIONS) {
+            this.logger.log(
+                `Session ${session.id}: keeping one encoder session free for the preview`
+            );
+        }
     }
 
     /** Where a continue would restart, as seconds of output reused, or null when it would start over. */

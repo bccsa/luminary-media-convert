@@ -113,8 +113,9 @@ export function forgetPreviewSession(sessionId: string): void {
  * encoder: the encoding session's own preview is a transcoded one, or another
  * session's was asked for a segment recently.
  *
- * Asked once, when a session's first encode starts, and kept with the session:
- * a continued encode has to plan the same waves as the run it continues.
+ * Asked whenever a session's encode starts afresh, and kept with the session
+ * for its continues: a continued encode has to plan the same waves as the run
+ * it continues.
  */
 export function ladderSessionCap(
     sessionId: string,
