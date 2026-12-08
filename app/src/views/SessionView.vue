@@ -612,9 +612,6 @@ const sourcePlayability = computed(() => {
  * one gets the converted preview instead for as long as the session is open.
  */
 const directPlaybackFailed = ref(false);
-watch(sessionId, () => {
-    directPlaybackFailed.value = false;
-});
 
 const previewMode = computed<'direct' | 'converted'>(() =>
     sourcePlayability.value.direct && !directPlaybackFailed.value
@@ -905,10 +902,6 @@ const CONVERTED_PREVIEW_RETRY_MS = 60_000;
 
 /** Why the encoder cannot make this session's converted preview, once it has said so. */
 const previewFailure = ref<string | null>(null);
-watch(sessionId, () => {
-    previewFailure.value = null;
-    convertedPreviewRetriedAt = 0;
-});
 
 /**
  * The encoder's reason for not making the converted preview at `url`, or null

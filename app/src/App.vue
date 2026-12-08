@@ -59,7 +59,10 @@ const fillsViewport = computed(
                       : 'py-8 sm:py-10 max-w-6xl px-4 sm:px-6',
             ]"
         >
-            <router-view />
+            <!-- Keyed, so each session mounts its own view: the view loads its
+                 session when it mounts, and the CMS can open one while
+                 another is on screen. -->
+            <router-view :key="route.path" />
         </main>
     </div>
 </template>
