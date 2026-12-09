@@ -39,11 +39,11 @@ It binds to **loopback only** (`127.0.0.1`). Nothing here is meant to be reachab
 
 There is no identity provider, no key store and no external validation webhook. Three credential tiers, resolved in order by `AuthResolverGuard`. Endpoints declare what they accept with `@AuthTypes(...)`, defaulting to `['master']`.
 
-| Credential         | Form                                                                                       | Held by                         | Scope                                                                                                                                                                                                              |
-| ------------------ | ------------------------------------------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Instance API token | `X-API-Key: <token>`                                                                       | The app's own UI                | Everything — it is accepted regardless of an endpoint's `@AuthTypes`. Minted per launch by the Electron main process and handed to the renderer over the preload bridge; standalone it comes from `MASTER_API_KEY` |
-| Session token      | `Authorization: Bearer sess_*`, or `?token=` on the preview / waveform / storyboard routes | The UI, per session             | One session: attach a file, encode, poll, delete, chapters, preview                                                                                                                                                |
-| Read token         | `?token=read_*`                                                                            | The CMS that opened the session | Watch only: the SSE stream and the status endpoint. Cannot start, cancel, or reach the source file. Minted only for CMS-created sessions                                                                           |
+| Credential         | Form                                                                                                | Held by                         | Scope                                                                                                                                                                                                              |
+| ------------------ | --------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Instance API token | `X-API-Key: <token>`                                                                                | The app's own UI                | Everything — it is accepted regardless of an endpoint's `@AuthTypes`. Minted per launch by the Electron main process and handed to the renderer over the preload bridge; standalone it comes from `MASTER_API_KEY` |
+| Session token      | `Authorization: Bearer sess_*`, or `?token=` on the source / preview / waveform / storyboard routes | The UI, per session             | One session: attach a file, encode, poll, delete, chapters, preview                                                                                                                                                |
+| Read token         | `?token=read_*`                                                                                     | The CMS that opened the session | Watch only: the SSE stream and the status endpoint. Cannot start, cancel, or reach the source file. Minted only for CMS-created sessions                                                                           |
 
 A request that presents an `X-API-Key` which does not match is rejected outright — it does not fall through to the other tiers. When no token is configured at all, key auth is effectively disabled and every keyed endpoint refuses.
 
@@ -123,28 +123,29 @@ const server = await createServer({
 
 Interactive OpenAPI docs at `/api/docs` when Swagger is enabled.
 
-| Method    | Path                                                   | Auth                        | Description                                                               |
-| --------- | ------------------------------------------------------ | --------------------------- | ------------------------------------------------------------------------- |
-| POST      | `/api/sessions`                                        | token                       | Create a session                                                          |
-| GET       | `/api/sessions`                                        | token                       | List every session, newest first (includes session tokens)                |
-| POST      | `/api/sessions/:id/local-file`                         | token, session              | Attach a file already on this machine                                     |
-| POST      | `/api/sessions/:id/encode`                             | token, session              | Submit the encode config and enqueue                                      |
-| POST      | `/api/sessions/:id/continue`                           | token, session              | Run a failed encode again, continuing where it can                        |
-| POST      | `/api/sessions/:id/stop`                               | token, session              | End a running encode and keep it, to continue later                       |
-| GET       | `/api/sessions/:id`                                    | token, session, read        | Poll status                                                               |
-| GET       | `/api/sessions/:id/events`                             | `?token=` (session or read) | SSE event stream                                                          |
-| DELETE    | `/api/sessions/:id`                                    | token, session              | Cancel and delete (not while `encrypting` / `uploading_to_s3`)            |
-| GET / PUT | `/api/sessions/:id/chapters`                           | token, session              | Read / write a language's chapters (a new master revision once published) |
-| POST      | `/api/sessions/:id/ack`                                | read                        | The CMS confirms it has stored `hlsUrl`                                   |
-| several   | `/api/sessions/:id/media/**`                           | token, session              | Edit session: the existing video's tracks, subtitles and angles           |
-| GET       | `/api/sessions/:id/waveform`                           | `?token=`                   | Waveform peaks for the source                                             |
-| GET       | `/api/sessions/:id/preview/**`                         | `?token=`                   | On-demand preview master / rendition playlists and MPEG-TS segments       |
-| GET       | `/api/sessions/:id/thumbnails/**`                      | `?token=`                   | Pre-encode source storyboard VTT and sprite sheets                        |
-| POST      | `/api/sessions/:id/thumbnails/regenerate`              | token, session              | Sample the storyboard again, or rebuild an edit session's                 |
-| GET       | `/api/sessions/:id/thumbnails/regenerate`              | token, session              | Progress of an edit session's storyboard rebuild                          |
-| GET       | `/api/cms/health`                                      | none                        | Liveness probe for the CMS                                                |
-| POST      | `/api/cms/sessions`                                    | Origin                      | Open (or reuse) a session for a CMS document                              |
-| POST      | `/api/hls/{read,discover,chapters/read,waveform/read}` | token                       | Stateless, read-only HLS operations against inline S3 credentials         |
+| Method    | Path                                                   | Auth                        | Description                                                                                               |
+| --------- | ------------------------------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------- |
+| POST      | `/api/sessions`                                        | token                       | Create a session                                                                                          |
+| GET       | `/api/sessions`                                        | token                       | List every session, newest first (includes session tokens)                                                |
+| POST      | `/api/sessions/:id/local-file`                         | token, session              | Attach a file already on this machine                                                                     |
+| POST      | `/api/sessions/:id/encode`                             | token, session              | Submit the encode config and enqueue                                                                      |
+| POST      | `/api/sessions/:id/continue`                           | token, session              | Run a failed encode again, continuing where it can                                                        |
+| POST      | `/api/sessions/:id/stop`                               | token, session              | End a running encode and keep it, to continue later                                                       |
+| GET       | `/api/sessions/:id`                                    | token, session, read        | Poll status                                                                                               |
+| GET       | `/api/sessions/:id/events`                             | `?token=` (session or read) | SSE event stream                                                                                          |
+| DELETE    | `/api/sessions/:id`                                    | token, session              | Cancel and delete (not while `encrypting` / `uploading_to_s3`)                                            |
+| GET / PUT | `/api/sessions/:id/chapters`                           | token, session              | Read / write a language's chapters (a new master revision once published)                                 |
+| POST      | `/api/sessions/:id/ack`                                | read                        | The CMS confirms it has stored `hlsUrl`                                                                   |
+| several   | `/api/sessions/:id/media/**`                           | token, session              | Edit session: the existing video's tracks, subtitles and angles                                           |
+| GET       | `/api/sessions/:id/waveform`                           | `?token=`                   | Waveform peaks for the source                                                                             |
+| GET       | `/api/sessions/:id/source`                             | `?token=`                   | The source file as it is on disk, with byte ranges: the preview of a source the browser plays directly    |
+| GET       | `/api/sessions/:id/preview/**`                         | `?token=`                   | Converted preview, for sources the browser cannot play: master / rendition playlists and MPEG-TS segments |
+| GET       | `/api/sessions/:id/thumbnails/**`                      | `?token=`                   | Pre-encode source storyboard VTT and sprite sheets                                                        |
+| POST      | `/api/sessions/:id/thumbnails/regenerate`              | token, session              | Sample the storyboard again, or rebuild an edit session's                                                 |
+| GET       | `/api/sessions/:id/thumbnails/regenerate`              | token, session              | Progress of an edit session's storyboard rebuild                                                          |
+| GET       | `/api/cms/health`                                      | none                        | Liveness probe for the CMS                                                                                |
+| POST      | `/api/cms/sessions`                                    | Origin                      | Open (or reuse) a session for a CMS document                                                              |
+| POST      | `/api/hls/{read,discover,chapters/read,waveform/read}` | token                       | Stateless, read-only HLS operations against inline S3 credentials                                         |
 
 ### 1. Create a session
 
@@ -375,8 +376,8 @@ Stateless, read-only operations against inline S3 credentials:
 ## Encoding Workflow
 
 1. **Session creation** — S3 destination plus segment / byte-range / thumbnail / encryption options. Returns a session token.
-2. **Source attach** — an absolute path to a file already on the machine. `IngestService` then runs the shared post-ingest pipeline: record the path → ffprobe → initialise the preview → status `uploaded` → prime the waveform cache and source storyboard in the background.
-3. **Configure** — the client reads the probe results, computes a suggested config, and lets the user adjust renditions, audio groups, copy/VBR and trim ranges. An on-demand HLS preview is available throughout.
+2. **Source attach** — an absolute path to a file already on the machine. `IngestService` then runs the shared post-ingest pipeline: record the path → ffprobe → status `uploaded` → prime the waveform cache and source storyboard in the background. The converted preview is not built here: it is built on its first request, if one ever comes.
+3. **Configure** — the client reads the probe results, computes a suggested config, and lets the user adjust renditions, audio groups, copy/VBR and trim ranges. The preview is available throughout: the source file itself, served with byte ranges from `GET /api/sessions/:id/source`, or an on-demand converted HLS stream when the browser cannot play the file.
 4. **Queue** — FIFO, one encode at a time.
 5. **Encode** — the AES key and IV are generated _before_ the status flips to `encoding`, and `hlsUrl` is published at the same moment, so anything watching that transition is handed both. FFmpeg probes per-stream start times and aligns misaligned streams with an input seek to the latest start; output is always fMP4. `SegmentPipelineService` streams each new segment through encrypt → upload → byte-range pack with bounded concurrency, so S3 uploads keep pace with FFmpeg rather than running serially afterwards.
 6. **Finish** — `#EXT-X-KEY` tags injected, thumbnail sprites + `thumbnails.vtt` generated for video encodes, `waveform.json` written beside `master.m3u8`, and the completion event lists every object key.

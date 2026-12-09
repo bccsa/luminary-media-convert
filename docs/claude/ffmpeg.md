@@ -22,6 +22,6 @@
 
 `amd` (`h264_amf`) and `mediafoundation` (`h264_mf`) have argument tables and a place in `WINDOWS_CHAIN`, but startup detection does not select them yet. Audio always encodes on the CPU.
 
-`PreviewService` shares the same detection. The active mode is reported as `encoder` on status responses and SSE events.
+`PreviewService` shares the same detection for the converted preview (sources the browser cannot play directly): a transcoded preview segment is encoded with the encoder the ladder would use (at preview presets), and waits for an encoder session, one of which the ladder leaves free while such a preview is in use. The active mode is reported as `encoder` on status responses and SSE events.
 
 This is exactly why the packaged app ships its own ffmpeg: hardware encoding is a compile-time decision, and a user's own build may have none of it.

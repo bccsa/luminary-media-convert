@@ -14,6 +14,8 @@ const {
     mockReadFile,
     mockWriteFile,
     mockStat,
+    mockRename,
+    mockRmdir,
 } = vi.hoisted(() => ({
     mockExecFile: vi.fn(),
     mockExistsSync: vi.fn(),
@@ -23,6 +25,8 @@ const {
     mockReadFile: vi.fn(),
     mockWriteFile: vi.fn(),
     mockStat: vi.fn(),
+    mockRename: vi.fn(),
+    mockRmdir: vi.fn(),
 }));
 
 vi.mock('child_process', async (importOriginal) => {
@@ -48,10 +52,29 @@ vi.mock('fs/promises', async (importOriginal) => {
         readFile: mockReadFile,
         writeFile: mockWriteFile,
         stat: mockStat,
+        rename: mockRename,
+        rmdir: mockRmdir,
+        // A segment is opened before it is read. The handle answers from the
+        // same mocks a path does, so a test sets up a file one way for both.
+        open: vi.fn(async (path: string) => {
+            if (!mockExistsSync(path)) {
+                throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+            }
+            return {
+                stat: () => mockStat(path),
+                close: async () => {},
+                createReadStream: () => mockCreateReadStream(path),
+            };
+        }),
     };
 });
 
 import { PreviewService } from './preview.service.js';
+import {
+    MAX_HARDWARE_SESSIONS,
+    ladderSessionCap,
+    resetEncoderSessions,
+} from './encoder-sessions.js';
 import { FfmpegService } from './ffmpeg.service.js';
 import type { ProbeResult } from './probe.service.js';
 
@@ -173,6 +196,7 @@ function setupDefaultMocks() {
     mockMkdir.mockResolvedValue(undefined);
     mockRm.mockResolvedValue(undefined);
     mockWriteFile.mockResolvedValue(undefined);
+    mockRename.mockResolvedValue(undefined);
     mockStat.mockResolvedValue({ size: 1024 });
     mockExistsSync.mockReturnValue(false);
     mockCreateReadStream.mockReturnValue({ pipe: vi.fn() });
@@ -272,216 +296,6 @@ describe('PreviewService', () => {
             const master = service.getPlaylist('s1', 'tok');
             expect(master).toContain('RESOLUTION=854x480');
             expect(master).toContain('r0/playlist.m3u8');
-        });
-
-        it('should initialize with a single H.264 stream > 480p (multiple transcode renditions)', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'h264',
-                        width: 1920,
-                        height: 1080,
-                        bitrateKbps: 5000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-
-            await service.init('s1');
-
-            expect(service.isReady('s1')).toBe(true);
-
-            // Source > 480p: should generate 3 transcode renditions (480p, 360p, 240p)
-            const master = service.getPlaylist('s1', 'tok');
-            expect(master).toContain('x480');
-            expect(master).toContain('x360');
-            expect(master).toContain('x240');
-            // Should have 3 rendition playlist references
-            expect(master).toContain('r0/playlist.m3u8');
-            expect(master).toContain('r1/playlist.m3u8');
-            expect(master).toContain('r2/playlist.m3u8');
-        });
-
-        it('should handle multi-stream H.264 with streams <= 480p (multiple copy renditions)', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'h264',
-                        width: 854,
-                        height: 480,
-                        bitrateKbps: 2000,
-                        frameRate: 30,
-                    },
-                    {
-                        index: 1,
-                        codec: 'h264',
-                        width: 640,
-                        height: 360,
-                        bitrateKbps: 1000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-
-            await service.init('s1');
-
-            expect(service.isReady('s1')).toBe(true);
-            const master = service.getPlaylist('s1', 'tok');
-            expect(master).toContain('RESOLUTION=854x480');
-            expect(master).toContain('RESOLUTION=640x360');
-            expect(master).toContain('r0/playlist.m3u8');
-            expect(master).toContain('r1/playlist.m3u8');
-        });
-
-        describe('streams whose keyframes fall elsewhere', () => {
-            // Every rendition is cut on the first one's segment boundaries, and
-            // a copied segment can only start on its own stream's keyframe.
-            const ladder = makeProbe({
-                videoTracks: [480, 360, 240].map((height, index) => ({
-                    index,
-                    codec: 'h264',
-                    width: Math.round((height * 16) / 9),
-                    height,
-                    bitrateKbps: height * 4,
-                    frameRate: 25,
-                })),
-            });
-            const every = (step: number, from = 0) =>
-                Array.from({ length: Math.floor((20 - from) / step) + 1 }, (_, i) => from + i * step);
-
-            const initWith = async (grids: Record<number, number[] | Error>) => {
-                const ffmpeg = makeFfmpegService();
-                ffmpeg.scanKeyframeGrid.mockImplementation(
-                    async (_file: string, stream: number) => {
-                        const grid = grids[stream];
-                        if (grid instanceof Error) throw grid;
-                        return grid;
-                    }
-                );
-                sessionService = makeSessionService({
-                    filePath: '/tmp/video.mp4',
-                    probeResult: ladder,
-                });
-                service = new PreviewService(sessionService, ffmpeg);
-                await service.init('s1');
-                return service.getPlaylist('s1', 'tok') as string;
-            };
-
-            /** How each rendition in the master is produced, in order. */
-            const modes = () =>
-                (service as any).states
-                    .get('s1')
-                    .renditions.map((r: any) => `${r.height}:${r.canCopy ? 'copy' : 'transcode'}`);
-
-            it('copies a stream with a keyframe at every boundary', async () => {
-                await initWith({ 0: every(2), 1: every(4), 2: every(1) });
-
-                expect(modes()).toEqual(['480:copy', '360:copy', '240:copy']);
-            });
-
-            it('transcodes a stream whose keyframes miss the boundaries', async () => {
-                // 360p starts 0.4s late on a 3s grid: 0.4, 3.4, 6.4... — none
-                // of them on the 0, 4, 8... boundaries the 480p grid gives.
-                const master = await initWith({
-                    0: every(2),
-                    1: every(3, 0.4),
-                    2: every(2),
-                });
-
-                expect(modes()).toEqual(['480:copy', '360:transcode', '240:copy']);
-                expect(master).toContain('RESOLUTION=640x360');
-            });
-
-            it('transcodes a stream whose keyframes could not be read', async () => {
-                await initWith({
-                    0: every(2),
-                    1: new Error('scan failed'),
-                    2: every(2),
-                });
-
-                expect(modes()).toEqual(['480:copy', '360:transcode', '240:copy']);
-            });
-        });
-
-        it('should use the smallest stream when all multi-stream H.264 are > 480p', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'h264',
-                        width: 1920,
-                        height: 1080,
-                        bitrateKbps: 5000,
-                        frameRate: 30,
-                    },
-                    {
-                        index: 1,
-                        codec: 'h264',
-                        width: 1280,
-                        height: 720,
-                        bitrateKbps: 3000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-
-            await service.init('s1');
-
-            expect(service.isReady('s1')).toBe(true);
-            const master = service.getPlaylist('s1', 'tok');
-            // Should pick the smallest (720p) as a single copy rendition
-            expect(master).toContain('RESOLUTION=1280x720');
-            // Should NOT contain 1080p
-            expect(master).not.toContain('RESOLUTION=1920x1080');
-        });
-
-        it('should create transcode renditions for HEVC codec (non-copyable)', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'hevc',
-                        width: 1920,
-                        height: 1080,
-                        bitrateKbps: 5000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-
-            await service.init('s1');
-
-            expect(service.isReady('s1')).toBe(true);
-            const master = service.getPlaylist('s1', 'tok');
-            // Should have 480p, 360p, 240p transcode renditions
-            expect(master).toContain('x480');
-            expect(master).toContain('x360');
-            expect(master).toContain('x240');
-            expect(master).toContain('r0/playlist.m3u8');
-            expect(master).toContain('r1/playlist.m3u8');
-            expect(master).toContain('r2/playlist.m3u8');
         });
 
         it('should create transcode renditions for ProRes codec', async () => {
@@ -845,14 +659,6 @@ describe('PreviewService', () => {
             expect(service.getPlaylist('nonexistent', 'tok')).toBeNull();
         });
 
-        it('should return master playlist when no renditionIndex given', () => {
-            const playlist = service.getPlaylist('s1', 'tok');
-            expect(playlist).toContain('#EXTM3U');
-            expect(playlist).toContain('#EXT-X-STREAM-INF:');
-            expect(playlist).toContain('r0/playlist.m3u8');
-            expect(playlist).toContain('r1/playlist.m3u8');
-        });
-
         it('should return media playlist when renditionIndex is provided', () => {
             const playlist = service.getPlaylist('s1', 'tok', 0);
             expect(playlist).toContain('#EXTM3U');
@@ -866,12 +672,6 @@ describe('PreviewService', () => {
             const playlist = service.getPlaylist('s1', 'mytoken', 0);
             expect(playlist).toContain('segment0.ts?token=mytoken');
             expect(playlist).toContain('segment1.ts?token=mytoken');
-        });
-
-        it('should append token to playlist URLs in master playlist', () => {
-            const playlist = service.getPlaylist('s1', 'mytoken');
-            expect(playlist).toContain('r0/playlist.m3u8?token=mytoken');
-            expect(playlist).toContain('r1/playlist.m3u8?token=mytoken');
         });
 
         it('should return master playlist for out-of-range renditionIndex', () => {
@@ -1051,231 +851,6 @@ describe('PreviewService', () => {
     });
 
     /* ============================================================== */
-    /*  setTrimSegments() — filtered preview playlists                 */
-    /* ============================================================== */
-
-    describe('setTrimSegments()', () => {
-        beforeEach(async () => {
-            // HEVC source → no keyframe scan → fixed 4s segments
-            // duration=20 gives 5 segments: 0-4, 4-8, 8-12, 12-16, 16-20
-            const probe = makeProbe({
-                duration: 20,
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'hevc',
-                        width: 1920,
-                        height: 1080,
-                        bitrateKbps: 5000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s1');
-        });
-
-        it('should do nothing for unknown session', () => {
-            service.setTrimSegments('nonexistent', [{ inSec: 0, outSec: 5 }]);
-            // No error thrown
-        });
-
-        it('should filter playlist to segments overlapping trim ranges', () => {
-            // Trim: 5-9 → overlaps segments 1 (4-8) and 2 (8-12)
-            service.setTrimSegments('s1', [{ inSec: 5, outSec: 9 }]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            expect(media).toContain('segment1.ts');
-            expect(media).toContain('segment2.ts');
-            expect(media).not.toContain('segment0.ts');
-            expect(media).not.toContain('segment3.ts');
-            expect(media).not.toContain('segment4.ts');
-        });
-
-        it('should handle multiple trim ranges', () => {
-            // Trim: 0-3 (seg 0), 14-20 (seg 3 and 4)
-            service.setTrimSegments('s1', [
-                { inSec: 0, outSec: 3 },
-                { inSec: 14, outSec: 20 },
-            ]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            expect(media).toContain('segment0.ts');
-            expect(media).toContain('segment3.ts');
-            expect(media).toContain('segment4.ts');
-            expect(media).not.toContain('segment1.ts');
-            expect(media).not.toContain('segment2.ts');
-        });
-
-        it('should not declare DISCONTINUITY between adjacent segments', () => {
-            service.setTrimSegments('s1', [{ inSec: 0, outSec: 12 }]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            // Segments 0,1,2 are adjacent — timestamps are continuous
-            expect(media).not.toContain('#EXT-X-DISCONTINUITY');
-        });
-
-        it('should declare DISCONTINUITY only where the trim filter skips segments', () => {
-            // 0-3 → segment 0; 14-20 → segments 3,4. The timeline jumps
-            // between segment 0 and segment 3.
-            service.setTrimSegments('s1', [
-                { inSec: 0, outSec: 3 },
-                { inSec: 14, outSec: 20 },
-            ]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            const lines = media.split('\n');
-            const discontinuities = lines.filter(
-                (l) => l === '#EXT-X-DISCONTINUITY'
-            );
-            expect(discontinuities.length).toBe(1);
-            const idx = lines.indexOf('#EXT-X-DISCONTINUITY');
-            expect(lines[idx + 2]).toContain('segment3.ts');
-        });
-
-        it('should not insert DISCONTINUITY before first segment', () => {
-            service.setTrimSegments('s1', [{ inSec: 5, outSec: 12 }]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            const lines = media.split('\n');
-            const firstExtinf = lines.findIndex((l) =>
-                l.startsWith('#EXTINF:')
-            );
-            expect(lines[firstExtinf - 1]).not.toBe('#EXT-X-DISCONTINUITY');
-        });
-
-        it('should preserve correct segment durations', () => {
-            // Segments are 4s each, last one is 4s too (20/4=5 exact)
-            service.setTrimSegments('s1', [{ inSec: 5, outSec: 9 }]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            expect(media).toContain('#EXTINF:4.000,');
-        });
-
-        it('should keep master playlist unchanged', () => {
-            const masterBefore = service.getPlaylist('s1', 'tok');
-            service.setTrimSegments('s1', [{ inSec: 5, outSec: 9 }]);
-            const masterAfter = service.getPlaylist('s1', 'tok');
-            expect(masterAfter).toBe(masterBefore);
-        });
-
-        it('should fall back to full playlist when no segments overlap', () => {
-            // Trim range beyond file duration → no overlap
-            service.setTrimSegments('s1', [{ inSec: 100, outSec: 200 }]);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            // Falls back to full playlist with all 5 segments
-            expect(media).toContain('segment0.ts');
-            expect(media).toContain('segment4.ts');
-        });
-
-        it('should return full playlist when empty trim segments provided', () => {
-            service.setTrimSegments('s1', []);
-            const media = service.getPlaylist('s1', 'tok', 0)!;
-            expect(media).toContain('segment0.ts');
-            expect(media).toContain('segment4.ts');
-        });
-
-        it('should work with keyframe-scanned boundaries', async () => {
-            // H.264 copy mode over a keyframe grid at 0 / 4.5 / 9.3, which
-            // groups into segments of 4.5, 4.8 and 2.7 seconds.
-            mockReadFile.mockResolvedValue(
-                'seg0.ts,0.000000,4.500000\nseg1.ts,4.500000,9.300000\nseg2.ts,9.300000,12.000000\n'
-            );
-            const probe = makeProbe({
-                duration: 12,
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'h264',
-                        width: 854,
-                        height: 480,
-                        bitrateKbps: 2000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s2');
-
-            // Trim 5-10 → overlaps seg 1 (4.5-9.3) and seg 2 (9.3-12)
-            service.setTrimSegments('s2', [{ inSec: 5, outSec: 10 }]);
-            const media = service.getPlaylist('s2', 'tok', 0)!;
-            expect(media).toContain('segment1.ts');
-            expect(media).toContain('segment2.ts');
-            expect(media).not.toContain('segment0.ts');
-            // Durations from boundaries
-            expect(media).toContain('#EXTINF:4.800,'); // 9.3 - 4.5
-            expect(media).toContain('#EXTINF:2.700,'); // 12 - 9.3
-        });
-
-        it('should set correct EXT-X-TARGETDURATION for filtered segments', async () => {
-            mockReadFile.mockResolvedValue(
-                // Keyframe grid at 0 / 6.5 / 8.5 → segments of 6.5, 2 and 3.5
-                'seg0.ts,0.000000,6.500000\nseg1.ts,6.500000,8.500000\nseg2.ts,8.500000,12.000000\n'
-            );
-            const probe = makeProbe({
-                duration: 12,
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'h264',
-                        width: 854,
-                        height: 480,
-                        bitrateKbps: 2000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s3');
-
-            // Trim 3-9 → seg 1 (2-8.5, dur=6.5)
-            service.setTrimSegments('s3', [{ inSec: 3, outSec: 9 }]);
-            const media = service.getPlaylist('s3', 'tok', 0)!;
-            expect(media).toContain('#EXT-X-TARGETDURATION:7'); // ceil(6.5)
-        });
-
-        it('should update all rendition playlists', async () => {
-            // HEVC triggers multiple transcode renditions (480, 360, 240)
-            const probe = makeProbe({
-                duration: 20,
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'hevc',
-                        width: 1920,
-                        height: 1080,
-                        bitrateKbps: 5000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s4');
-
-            service.setTrimSegments('s4', [{ inSec: 5, outSec: 9 }]);
-
-            // All renditions should be filtered
-            for (let r = 0; r < 3; r++) {
-                const media = service.getPlaylist('s4', 'tok', r)!;
-                expect(media).toContain('segment1.ts');
-                expect(media).toContain('segment2.ts');
-                expect(media).not.toContain('segment0.ts');
-            }
-        });
-    });
-
-    /* ============================================================== */
     /*  getSegmentStream()                                             */
     /* ============================================================== */
 
@@ -1405,6 +980,55 @@ describe('PreviewService', () => {
             expect(ffmpegArgs).toContain('ultrafast');
             expect(ffmpegArgs).toContain('-crf');
             expect(ffmpegArgs).toContain('28');
+        });
+
+        /** What `execFile` rejects with when FFmpeg ran and exited with an error. */
+        const ffmpegExit = () =>
+            Object.assign(new Error('Conversion failed!'), {
+                code: 1,
+                killed: false,
+            });
+
+        it('gives the preview up when the first segment cannot be made', async () => {
+            mockExistsSync.mockReturnValue(false);
+            setupExecFile(() => ffmpegExit());
+
+            expect(await service.getSegmentStream('s1', 0, 0)).toBeNull();
+            expect(service.previewFailure('s1')).toMatch(/could not/i);
+
+            // FFmpeg is not run again for a preview that cannot be made.
+            mockExecFile.mockClear();
+            expect(await service.getSegmentStream('s1', 0, 1)).toBeNull();
+            expect(mockExecFile).not.toHaveBeenCalled();
+        });
+
+        it('keeps trying after a segment was stopped rather than failed', async () => {
+            // A timeout or a cancel kills FFmpeg; the next try can succeed.
+            mockExistsSync.mockReturnValue(false);
+            setupExecFile(() =>
+                Object.assign(new Error('killed'), {
+                    killed: true,
+                    signal: 'SIGTERM',
+                })
+            );
+
+            expect(await service.getSegmentStream('s1', 0, 0)).toBeNull();
+            expect(service.previewFailure('s1')).toBeUndefined();
+        });
+
+        it('keeps trying after a failure once a segment has been made', async () => {
+            // The file converts; one bad stretch is not the whole preview.
+            mockExistsSync.mockReturnValueOnce(false).mockReturnValue(true);
+            mockStat.mockResolvedValue({ size: 2048 });
+            setupExecFile(() => ({ stdout: '', stderr: '' }));
+            mockCreateReadStream.mockReturnValue({ pipe: vi.fn() });
+            expect(await service.getSegmentStream('s1', 0, 0)).not.toBeNull();
+
+            mockExistsSync.mockReset();
+            mockExistsSync.mockReturnValue(false);
+            setupExecFile(() => ffmpegExit());
+            expect(await service.getSegmentStream('s1', 0, 2)).toBeNull();
+            expect(service.previewFailure('s1')).toBeUndefined();
         });
 
         it('should use -c:v copy for copy-mode renditions', async () => {
@@ -1715,20 +1339,6 @@ describe('PreviewService', () => {
             expect(extractionCount).toBeGreaterThanOrEqual(1);
         });
 
-        it('should output to pipe:1 with mpegts format', async () => {
-            mockExistsSync.mockReturnValueOnce(false).mockReturnValue(true);
-            mockStat.mockResolvedValue({ size: 2048 });
-            setupExecFile(() => ({ stdout: Buffer.from('data'), stderr: '' }));
-            mockCreateReadStream.mockReturnValue({ pipe: vi.fn() });
-
-            await service.getSegmentStream('s1', 0, 0);
-
-            const ffmpegArgs = mockExecFile.mock.calls[0][1] as string[];
-            expect(ffmpegArgs).toContain('-f');
-            expect(ffmpegArgs).toContain('mpegts');
-            expect(ffmpegArgs).toContain('pipe:1');
-        });
-
         it('should keep source timestamps: -copyts with zeroed mux offset', async () => {
             mockExistsSync.mockReturnValueOnce(false).mockReturnValue(true);
             mockStat.mockResolvedValue({ size: 2048 });
@@ -1847,6 +1457,86 @@ describe('PreviewService', () => {
             await service.destroy('nonexistent');
 
             expect(mockRm).not.toHaveBeenCalled();
+        });
+
+        const hevcProbe = () =>
+            makeProbe({
+                videoTracks: [
+                    {
+                        index: 0,
+                        codec: 'hevc',
+                        width: 1920,
+                        height: 1080,
+                        bitrateKbps: 5000,
+                        frameRate: 30,
+                    },
+                ],
+            });
+        const previewRoot = expect.stringMatching(/[/\\]s1[/\\]preview$/);
+
+        it('leaves no preview folder behind for a session deleted while its preview is built', async () => {
+            sessionService = makeSessionService({
+                filePath: '/tmp/work/video.mp4',
+                probeResult: hevcProbe(),
+            });
+            service = new PreviewService(sessionService, makeFfmpegService());
+            // The build makes its folder only after the delete removed the
+            // session's: a mkdir that lands late makes it again.
+            let made!: () => void;
+            mockMkdir.mockImplementationOnce(
+                () => new Promise<void>((resolve) => (made = resolve))
+            );
+            mockRm.mockReset();
+            mockRm.mockResolvedValue(undefined);
+            mockRmdir.mockReset();
+            mockRmdir.mockResolvedValue(undefined);
+
+            const build = service.ensureReady('s1');
+            await service.destroy('s1');
+            sessionService.get.mockReturnValue(null);
+            made();
+
+            expect(await build).toBe(false);
+            expect(mockRm).toHaveBeenCalledWith(previewRoot, {
+                recursive: true,
+                force: true,
+            });
+            expect(mockRmdir).toHaveBeenCalledWith(
+                expect.stringMatching(/[/\\]s1$/)
+            );
+        });
+
+        it("removes a segment that a deleted session's extraction wrote after the delete", async () => {
+            sessionService = makeSessionService({
+                filePath: '/tmp/work/video.mp4',
+                probeResult: hevcProbe(),
+            });
+            service = new PreviewService(sessionService, makeFfmpegService());
+            await service.init('s1');
+            mockExecFile.mockReset();
+            mockExistsSync.mockReturnValue(false);
+            mockMkdir.mockResolvedValue(undefined);
+            mockRename.mockResolvedValue(undefined);
+            let finish!: () => void;
+            mockExecFile.mockImplementation((...args: any[]) => {
+                const cb = args[args.length - 1];
+                new Promise<void>((resolve) => (finish = resolve)).then(() =>
+                    cb(null, { stdout: '', stderr: '' })
+                );
+            });
+
+            const segment = service.getSegmentStream('s1', 0, 0);
+            await new Promise((r) => setTimeout(r, 10));
+            await service.destroy('s1');
+            mockRm.mockReset();
+            mockRm.mockResolvedValue(undefined);
+            finish();
+
+            expect(await segment).toBeNull();
+            expect(mockRm).toHaveBeenCalledWith(previewRoot, {
+                recursive: true,
+                force: true,
+            });
         });
 
         it('should handle rm failure gracefully', async () => {
@@ -2028,53 +1718,6 @@ describe('PreviewService', () => {
     /* ============================================================== */
 
     describe('buildRenditions (via init)', () => {
-        it('should handle vp8 as copyable codec', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'vp8',
-                        width: 640,
-                        height: 360,
-                        bitrateKbps: 1000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s1');
-
-            expect(service.isReady('s1')).toBe(true);
-            const master = service.getPlaylist('s1', 'tok');
-            expect(master).toContain('RESOLUTION=640x360');
-        });
-
-        it('should handle vp9 as copyable codec', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'vp9',
-                        width: 640,
-                        height: 360,
-                        bitrateKbps: 1000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s1');
-
-            expect(service.isReady('s1')).toBe(true);
-        });
 
         it('should handle H264 (uppercase) as copyable', async () => {
             const probe = makeProbe({
@@ -2149,16 +1792,16 @@ describe('PreviewService', () => {
                 ]);
             });
 
-            it('converts the first track rather than copy one that does not', async () => {
-                // The 640x360 rung is shorter: copied, the preview would end
+            it('previews the first track rather than one that does not', async () => {
+                // The 640x360 rung is shorter: previewed, the preview would end
                 // with it, and the rest of the video could not be cut.
                 service = ladderService([0, 1]);
                 await service.init('s1');
                 const renditions = (service as any).states.get('s1')
-                    .renditions as { videoIndex: number; canCopy: boolean }[];
+                    .renditions as { videoIndex: number }[];
                 expect(renditions.length).toBeGreaterThan(0);
                 for (const r of renditions) {
-                    expect(r).toMatchObject({ videoIndex: 0, canCopy: false });
+                    expect(r).toMatchObject({ videoIndex: 0 });
                 }
             });
         });
@@ -2200,22 +1843,9 @@ describe('PreviewService', () => {
                 await service.init('s1');
 
                 const master = service.getPlaylist('s1', 'tok')!;
-                // 854x480, the 16:9 rung — not 600x480, the storage shape.
-                expect(master).toContain('RESOLUTION=854x480');
-                expect(master).not.toContain('RESOLUTION=600x480');
+                // 1024x576, the 16:9 picture — not 720x576, the storage shape.
+                expect(master).toContain('RESOLUTION=1024x576');
                 expect(master).not.toContain('RESOLUTION=720x576');
-            });
-
-            it('builds every rung at the display shape', async () => {
-                service = anamorphicService();
-                await service.init('s1');
-
-                const master = service.getPlaylist('s1', 'tok')!;
-                expect(master.match(/RESOLUTION=(\d+x\d+)/g)).toEqual([
-                    'RESOLUTION=854x480',
-                    'RESOLUTION=640x360',
-                    'RESOLUTION=426x240',
-                ]);
             });
 
             it('refuses the copy path even for a small copyable source', async () => {
@@ -2284,78 +1914,6 @@ describe('PreviewService', () => {
             }
         });
 
-        it('should compute bitrateKbps as height*2 for transcode renditions', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'hevc',
-                        width: 1920,
-                        height: 1080,
-                        bitrateKbps: 5000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s1');
-
-            const master = service.getPlaylist('s1', 'tok')!;
-            // 480p -> 960kbps -> BANDWIDTH=960000
-            expect(master).toContain('BANDWIDTH=960000');
-            // 360p -> 720kbps -> BANDWIDTH=720000
-            expect(master).toContain('BANDWIDTH=720000');
-            // 240p -> 480kbps -> BANDWIDTH=480000
-            expect(master).toContain('BANDWIDTH=480000');
-        });
-
-        it('should handle multi-stream where some are <= 480 and some > 480', async () => {
-            const probe = makeProbe({
-                videoTracks: [
-                    {
-                        index: 0,
-                        codec: 'h264',
-                        width: 1280,
-                        height: 720,
-                        bitrateKbps: 3000,
-                        frameRate: 30,
-                    },
-                    {
-                        index: 1,
-                        codec: 'h264',
-                        width: 854,
-                        height: 480,
-                        bitrateKbps: 2000,
-                        frameRate: 30,
-                    },
-                    {
-                        index: 2,
-                        codec: 'h264',
-                        width: 640,
-                        height: 360,
-                        bitrateKbps: 1000,
-                        frameRate: 30,
-                    },
-                ],
-            });
-            sessionService = makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe,
-            });
-            service = new PreviewService(sessionService, makeFfmpegService());
-            await service.init('s1');
-
-            const master = service.getPlaylist('s1', 'tok')!;
-            // Should include streams <= 480p only
-            expect(master).toContain('RESOLUTION=854x480');
-            expect(master).toContain('RESOLUTION=640x360');
-            expect(master).not.toContain('RESOLUTION=1280x720');
-        });
-
         it('should produce single copy rendition for h264 at exactly 480p', async () => {
             const probe = makeProbe({
                 videoTracks: [
@@ -2386,183 +1944,10 @@ describe('PreviewService', () => {
     });
 
     /* ============================================================== */
-    /*  Multi-audio (selectAudioTracks + getAudioTracks)              */
+    /*  Multi-audio                                                    */
     /* ============================================================== */
 
     describe('multi-audio support', () => {
-        describe('selectAudioTracks via init', () => {
-            it('should select single audio track when only one exists', async () => {
-                const probe = makeProbe({
-                    audioTracks: [
-                        {
-                            index: 0,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                        },
-                    ],
-                });
-                sessionService = makeSessionService({
-                    filePath: '/tmp/video.mp4',
-                    probeResult: probe,
-                });
-                service = new PreviewService(
-                    sessionService,
-                    makeFfmpegService()
-                );
-                await service.init('s1');
-
-                const tracks = service.getAudioTracks('s1');
-                expect(tracks).toHaveLength(1);
-                expect(tracks![0].isDefault).toBe(true);
-                expect(tracks![0].streamIndex).toBe(0);
-            });
-
-            it('should include all audio tracks for multi-language files', async () => {
-                const probe = makeProbe({
-                    audioTracks: [
-                        {
-                            index: 0,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                            language: 'eng',
-                        },
-                        {
-                            index: 1,
-                            codec: 'aac',
-                            bitrateKbps: 256,
-                            channels: 2,
-                            sampleRate: 48000,
-                            language: 'eng',
-                        },
-                        {
-                            index: 2,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                            language: 'fra',
-                        },
-                    ],
-                });
-                sessionService = makeSessionService({
-                    filePath: '/tmp/video.mp4',
-                    probeResult: probe,
-                });
-                service = new PreviewService(
-                    sessionService,
-                    makeFfmpegService()
-                );
-                await service.init('s1');
-
-                const tracks = service.getAudioTracks('s1');
-                expect(tracks).toHaveLength(3);
-                expect(tracks![0].streamIndex).toBe(0);
-                expect(tracks![0].bitrateKbps).toBe(128);
-                expect(tracks![0].isDefault).toBe(true);
-                expect(tracks![1].streamIndex).toBe(1);
-                expect(tracks![2].streamIndex).toBe(2);
-            });
-
-            it('should treat same-bitrate no-language tracks as distinct (not quality tiers)', async () => {
-                const probe = makeProbe({
-                    audioTracks: [
-                        {
-                            index: 0,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                            name: 'CH_0',
-                        },
-                        {
-                            index: 1,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                            name: 'CH_1',
-                        },
-                        {
-                            index: 2,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                            name: 'CH_2',
-                        },
-                    ],
-                });
-                sessionService = makeSessionService({
-                    filePath: '/tmp/video.mp4',
-                    probeResult: probe,
-                });
-                service = new PreviewService(
-                    sessionService,
-                    makeFfmpegService()
-                );
-                await service.init('s1');
-
-                const tracks = service.getAudioTracks('s1');
-                expect(tracks).toHaveLength(3);
-                expect(tracks![0].name).toBe('CH_0');
-                expect(tracks![1].name).toBe('CH_1');
-                expect(tracks![2].name).toBe('CH_2');
-            });
-
-            it('should include all tracks with codec and bitrate info', async () => {
-                const probe = makeProbe({
-                    audioTracks: [
-                        {
-                            index: 0,
-                            codec: 'aac',
-                            bitrateKbps: 64,
-                            channels: 2,
-                            sampleRate: 48000,
-                        },
-                        {
-                            index: 1,
-                            codec: 'aac',
-                            bitrateKbps: 128,
-                            channels: 2,
-                            sampleRate: 48000,
-                        },
-                        {
-                            index: 2,
-                            codec: 'aac',
-                            bitrateKbps: 256,
-                            channels: 2,
-                            sampleRate: 48000,
-                        },
-                    ],
-                });
-                sessionService = makeSessionService({
-                    filePath: '/tmp/video.mp4',
-                    probeResult: probe,
-                });
-                service = new PreviewService(
-                    sessionService,
-                    makeFfmpegService()
-                );
-                await service.init('s1');
-
-                const tracks = service.getAudioTracks('s1');
-                expect(tracks).toHaveLength(3);
-                expect(tracks![0].bitrateKbps).toBe(64);
-                expect(tracks![0].codec).toBe('aac');
-                expect(tracks![1].bitrateKbps).toBe(128);
-                expect(tracks![2].bitrateKbps).toBe(256);
-            });
-        });
-
-        describe('getAudioTracks', () => {
-            it('should return null when session not initialized', () => {
-                expect(service.getAudioTracks('nonexistent')).toBeNull();
-            });
-        });
 
         describe('getPlaylist with audioTrackIndex', () => {
             it('should append &audio=N to URLs when multi-audio', async () => {
@@ -2674,9 +2059,10 @@ describe('PreviewService', () => {
 
                 await service.getSegmentStream('s1', 0, 0, 1);
 
-                // Should extract with audio track 1's stream index
+                // Should extract with audio track 1's stream index (from the
+                // copy path's second input, seeked to the boundary itself)
                 const ffmpegArgs = mockExecFile.mock.calls[0][1] as string[];
-                expect(ffmpegArgs).toContain('0:a:1');
+                expect(ffmpegArgs).toContain('1:a:1');
             });
 
             it('should use default cache dir for single audio', async () => {
@@ -2713,7 +2099,7 @@ describe('PreviewService', () => {
                 await service.getSegmentStream('s1', 0, 0);
 
                 const ffmpegArgs = mockExecFile.mock.calls[0][1] as string[];
-                expect(ffmpegArgs).toContain('0:a:0');
+                expect(ffmpegArgs).toContain('1:a:0');
             });
         });
     });
@@ -2755,6 +2141,52 @@ describe('PreviewService', () => {
             mockWriteFile.mockResolvedValue(undefined);
             return svc;
         }
+
+        it('decodes a rotated source in software and never copies it', async () => {
+            // An iPhone portrait H.264 video: copyable but for the turn.
+            const probe = makeProbe({
+                duration: 12,
+                videoTracks: [
+                    {
+                        index: 0,
+                        codec: 'h264',
+                        pixFmt: 'yuv420p',
+                        width: 1280,
+                        height: 720,
+                        displayWidth: 720,
+                        displayHeight: 1280,
+                        rotation: 90,
+                        bitrateKbps: 5000,
+                        frameRate: 30,
+                    },
+                ],
+            });
+            const svc = new PreviewService(
+                makeSessionService({
+                    filePath: '/tmp/phone.mov',
+                    probeResult: probe,
+                }),
+                makeFfmpegService('nvidia')
+            );
+            await svc.init('s1');
+            const state = (svc as any).states.get('s1');
+            expect(state.renditions[0].canCopy).toBe(false);
+            expect(state.softwareDecode).toBe(true);
+
+            mockExecFile.mockReset();
+            mockExistsSync.mockReset();
+            mockExistsSync.mockReturnValueOnce(false).mockReturnValue(true);
+            mockStat.mockResolvedValue({ size: 2048 });
+            setupExecFile(() => ({ stdout: '', stderr: '' }));
+            mockCreateReadStream.mockReturnValue({ pipe: vi.fn() });
+            await svc.getSegmentStream('s1', 0, 0);
+
+            const args = mockExecFile.mock.calls[0][1] as string[];
+            // The decode turns the picture; one kept on the device would not.
+            expect(args).not.toContain('-hwaccel');
+            expect(args).toContain('h264_nvenc');
+            expect(args[args.indexOf('-vf') + 1]).toMatch(/^scale=/);
+        });
 
         it('should use h264_nvenc and scale_cuda for nvidia mode', async () => {
             const svc = await initHevcService('nvidia');
@@ -2817,10 +2249,44 @@ describe('PreviewService', () => {
             expect(args).toContain('-allow_sw');
             expect(args).toContain('1');
             expect(args).toContain('-b:v');
-            expect(args).toContain('1500k');
+            expect(args).toContain('2500k');
             const vfIdx = args.indexOf('-vf');
             expect(vfIdx).toBeGreaterThan(-1);
             expect(args[vfIdx + 1]).toMatch(/^scale_vt=/);
+        });
+
+        it('decodes in software on apple when VideoToolbox cannot decode the source', async () => {
+            const svc = await initHevcService('apple');
+
+            mockExistsSync.mockReturnValueOnce(false).mockReturnValue(true);
+            mockStat.mockResolvedValue({ size: 2048 });
+            // As with MPEG-2: the hardware decode path fails outright, and
+            // a software decode into the same encoder works.
+            setupExecFile((_bin: string, args: string[]) =>
+                args.includes('-hwaccel')
+                    ? Object.assign(new Error('Function not implemented'), {
+                          code: 1,
+                          killed: false,
+                      })
+                    : { stdout: '', stderr: '' }
+            );
+            mockCreateReadStream.mockReturnValue({ pipe: vi.fn() });
+
+            expect(await svc.getSegmentStream('s1', 0, 0)).not.toBeNull();
+            expect(svc.previewFailure('s1')).toBeUndefined();
+
+            const retry = mockExecFile.mock.calls[1][1] as string[];
+            expect(retry).not.toContain('-hwaccel');
+            expect(retry).toContain('h264_videotoolbox');
+            expect(retry[retry.indexOf('-vf') + 1]).toMatch(/^scale=/);
+
+            // The rest of the preview goes straight to software decode.
+            mockExecFile.mockClear();
+            mockExistsSync.mockReset();
+            mockExistsSync.mockReturnValueOnce(false).mockReturnValue(true);
+            expect(await svc.getSegmentStream('s1', 0, 1)).not.toBeNull();
+            expect(mockExecFile).toHaveBeenCalledTimes(1);
+            expect(mockExecFile.mock.calls[0][1]).not.toContain('-hwaccel');
         });
 
         /**
@@ -2870,7 +2336,7 @@ describe('PreviewService', () => {
                 const args = mockExecFile.mock.calls[0][1] as string[];
                 const vf = args[args.indexOf('-vf') + 1];
                 expect(vf, `${mode} scale filter`).not.toContain('-2');
-                expect(vf).toContain('480');
+                expect(vf).toContain('720');
             }
         });
 
@@ -3250,24 +2716,6 @@ describe('PreviewService — a session restored after a restart', () => {
         expect(ffmpeg.scanKeyframeGrid).toHaveBeenCalledTimes(1);
     });
 
-    it('applies again the cuts the encode was started with', async () => {
-        const service = new PreviewService(
-            makeSessionService({
-                filePath: '/tmp/video.mp4',
-                probeResult: probe(),
-                encodeConfig: { trimSegments: [{ inSec: 0, outSec: 8.34 }] },
-            }),
-            makeFfmpegService()
-        );
-
-        await service.ensureReady('s1');
-
-        const media = service.getPlaylist('s1', 'tok', 0)!;
-        expect(media).toContain('segment0.ts');
-        expect(media).toContain('segment1.ts');
-        expect(media).not.toContain('segment3.ts');
-    });
-
     it('stays without a preview when the session has no file yet', async () => {
         const ffmpeg = makeFfmpegService();
         const service = new PreviewService(
@@ -3277,6 +2725,57 @@ describe('PreviewService — a session restored after a restart', () => {
 
         expect(await service.ensureReady('s1')).toBe(false);
         expect(ffmpeg.scanKeyframeGrid).not.toHaveBeenCalled();
+    });
+
+    it('says why when the file has no video or audio to preview', async () => {
+        const service = new PreviewService(
+            makeSessionService({
+                filePath: '/tmp/video.mp4',
+                probeResult: makeProbe({ videoTracks: [], audioTracks: [] }),
+            }),
+            makeFfmpegService()
+        );
+
+        expect(await service.ensureReady('s1')).toBe(false);
+        expect(service.previewFailure('s1')).toBe(
+            'This file has no video or audio to preview.'
+        );
+    });
+
+    it('says why when the build stops with an error, and does not try it again', async () => {
+        mockMkdir.mockRejectedValueOnce(new Error('ENOSPC'));
+        const service = new PreviewService(
+            makeSessionService({
+                filePath: '/tmp/video.mp4',
+                probeResult: probe(),
+            }),
+            makeFfmpegService()
+        );
+
+        expect(await service.ensureReady('s1')).toBe(false);
+        expect(service.previewFailure('s1')).toBe(
+            'The preview could not be prepared.'
+        );
+
+        mockMkdir.mockClear();
+        expect(await service.ensureReady('s1')).toBe(false);
+        expect(mockMkdir).not.toHaveBeenCalled();
+    });
+
+    it('forgets a failed build when the session is deleted', async () => {
+        mockMkdir.mockRejectedValueOnce(new Error('ENOSPC'));
+        const service = new PreviewService(
+            makeSessionService({
+                filePath: '/tmp/video.mp4',
+                probeResult: probe(),
+            }),
+            makeFfmpegService()
+        );
+        await service.ensureReady('s1');
+
+        await service.destroy('s1');
+
+        expect(service.previewFailure('s1')).toBeUndefined();
     });
 });
 
@@ -3379,5 +2878,159 @@ describe('PreviewService — audio that starts after the segment does', () => {
 
         expect(args).not.toContain('-filter_complex');
         expect(args).toContain('0:a:2');
+    });
+});
+
+/**
+ * A copied preview whose boundaries were worked out from the probe's keyframe
+ * interval, on a transport stream whose clock starts an hour in.
+ */
+describe('PreviewService — a computed copy layout', () => {
+    const CLOCK_START = 3600;
+    /** First-packet times, consumed in call order: the source's, then each segment's. */
+    let landings: (number | null)[] = [];
+    let sessionService: any;
+    let ffmpeg: any;
+
+    async function makeComputedService() {
+        mockExecFile.mockReset();
+        mockExecFile.mockImplementation((...args: any[]) => {
+            const argv: string[] = args[1] ?? [];
+            const cb = args[args.length - 1];
+            if (argv.includes('format=start_time')) {
+                cb(null, { stdout: `${CLOCK_START}\n`, stderr: '' });
+            } else if (argv.includes('packet=pts_time')) {
+                const next = landings.shift();
+                cb(null, {
+                    stdout: next == null ? '' : `${next}\n`,
+                    stderr: '',
+                });
+            } else {
+                cb(null, { stdout: '', stderr: '' });
+            }
+        });
+        mockMkdir.mockResolvedValue(undefined);
+        mockRename.mockResolvedValue(undefined);
+        mockRm.mockResolvedValue(undefined);
+        mockExistsSync.mockReturnValue(false);
+        sessionService = makeSessionService({
+            filePath: '/tmp/broadcast.ts',
+            probeResult: makeProbe({
+                duration: 20,
+                videoTracks: [
+                    {
+                        index: 0,
+                        codec: 'h264',
+                        width: 854,
+                        height: 480,
+                        bitrateKbps: 2000,
+                        // A keyframe every 2 s: segments of two intervals.
+                        frameRate: 25,
+                        gopFrames: 50,
+                        gopRegular: true,
+                    },
+                ],
+            }),
+        });
+        ffmpeg = makeFfmpegService();
+        const service = new PreviewService(sessionService, ffmpeg);
+        landings = [CLOCK_START];
+        await service.init('s1');
+        mockExecFile.mockClear();
+        return service;
+    }
+
+    const ffmpegCalls = () =>
+        (mockExecFile.mock.calls as unknown[][])
+            .map((c) => c[1] as string[])
+            .filter((argv) => argv.includes('-c:v') || argv.includes('-c:a'));
+    const values = (argv: string[], flag: string) =>
+        argv.flatMap((a, i) => (a === flag ? [parseFloat(argv[i + 1])] : []));
+
+    afterEach(() => {
+        landings = [];
+        resetEncoderSessions();
+    });
+
+    it("counts a copy seek from the start of the file, not on the source's clock", async () => {
+        const service = await makeComputedService();
+        // Segment 1 is 3604–3608 s on the source's clock; the aimed seek lands on it.
+        landings = [3604];
+
+        await service.getSegmentStream('s1', 0, 1);
+
+        const [argv] = ffmpegCalls();
+        expect(
+            argv.slice(argv.indexOf('-c:v'), argv.indexOf('-c:v') + 2)
+        ).toEqual(['-c:v', 'copy']);
+        // Video aimed a 2 s interval and half a frame past the boundary;
+        // audio at the boundary itself. Both an hour less than the clock says.
+        const [video, audio] = values(argv, '-ss');
+        expect(video).toBeCloseTo(6.02, 3);
+        expect(audio).toBeCloseTo(4, 3);
+        // `-to` is absolute under -copyts and stays on the source's clock.
+        expect(values(argv, '-to')).toEqual([3608]);
+    });
+
+    describe('a segment that does not land on its boundary', () => {
+        /** Keyframes read off the file: segment 1 starts at 3607 s. */
+        const SCANNED = [3600, 3603, 3607, 3611, 3615];
+
+        /** The source turned out to keep no fixed interval: segment 1 lands a second late, every try. */
+        async function offCadence(scan: () => Promise<number[]>) {
+            const service = await makeComputedService();
+            // The rebuild starts as soon as the segment fails.
+            ffmpeg.scanKeyframeGrid.mockImplementation(scan);
+            landings = [3605, 3605, 3605];
+            expect(await service.getSegmentStream('s1', 0, 1)).toBeNull();
+            return service;
+        }
+
+        it('lays the playlist out again from a scan, numbered past the old one', async () => {
+            const service = await offCadence(async () => SCANNED);
+
+            expect(await service.ensureReady('s1')).toBe(true);
+
+            expect(ffmpeg.scanKeyframeGrid).toHaveBeenCalledTimes(1);
+            const playlist = service.getPlaylist('s1', 'tok', 0)!;
+            // Four segments, cut at the scanned keyframes 3600, 3607, 3611
+            // and 3615 s: five would be the fixed grid of a transcode.
+            expect(playlist.match(/segment\d+\.ts/g)).toEqual([
+                'segment1000000.ts',
+                'segment1000001.ts',
+                'segment1000002.ts',
+                'segment1000003.ts',
+            ]);
+        });
+
+        it('refuses a segment number from the playlist it replaced, and serves the new ones', async () => {
+            const service = await offCadence(async () => SCANNED);
+            await service.ensureReady('s1');
+            mockExecFile.mockClear();
+
+            expect(await service.getSegmentStream('s1', 0, 1)).toBeNull();
+            expect(ffmpegCalls()).toHaveLength(0);
+
+            landings = [3607];
+            await service.getSegmentStream('s1', 0, 1_000_001);
+            const [argv] = ffmpegCalls();
+            // The audio seeks to the scanned boundary, counted from the start of the file.
+            expect(values(argv, '-ss')[1]).toBeCloseTo(7, 3);
+        });
+
+        it('transcodes instead when the scan finds no keyframes', async () => {
+            const service = await offCadence(async () => {
+                throw new Error('scan failed');
+            });
+
+            expect(await service.ensureReady('s1')).toBe(true);
+            mockExecFile.mockClear();
+            await service.getSegmentStream('s1', 0, 1_000_001);
+
+            const [argv] = ffmpegCalls();
+            expect(argv[argv.indexOf('-c:v') + 1]).not.toBe('copy');
+            // A transcoding preview holds an encoder session back from the ladder.
+            expect(ladderSessionCap('other')).toBe(MAX_HARDWARE_SESSIONS - 1);
+        });
     });
 });

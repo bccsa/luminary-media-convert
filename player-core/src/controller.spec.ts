@@ -2003,3 +2003,40 @@ describe('PlayerController — sleep timer', () => {
         expect(adapter.pauseCount).toBe(pauses);
     });
 });
+
+describe('PlayerController — a file played directly', () => {
+    const FILE_URL = `${BASE}/source/video.mp4`;
+
+    it('hands the same file over again on a recovery reload, where it was and playing', async () => {
+        const { adapter, controller, calls } = setup(simpleRoutes);
+        await controller.load({ masterUrl: FILE_URL, kind: 'file' });
+        adapter.emit('playing', undefined);
+        adapter.advanceTo(42);
+
+        const recovered = vi.fn();
+        controller.on('recovered', recovered);
+        adapter.emit('reload-requested', { reason: 'fatal', attempt: 2 });
+        await flush();
+
+        expect(adapter.loads).toHaveLength(2);
+        expect(adapter.loads[1]).toMatchObject({ url: FILE_URL, kind: 'file' });
+        expect(adapter.seeks.at(-1)).toBe(42);
+        expect(adapter.playCount).toBe(1);
+        expect(recovered).toHaveBeenCalledWith({ attempt: 2 });
+        // Nothing to read or munge for a file.
+        expect(calls).toEqual([]);
+    });
+
+    it('does not resume a paused file on a recovery reload', async () => {
+        const { adapter, controller } = setup(simpleRoutes);
+        await controller.load({ masterUrl: FILE_URL, kind: 'file' });
+        adapter.advanceTo(10);
+
+        adapter.emit('reload-requested', { reason: 'fatal', attempt: 2 });
+        await flush();
+
+        expect(adapter.loads).toHaveLength(2);
+        expect(adapter.seeks.at(-1)).toBe(10);
+        expect(adapter.playCount).toBe(0);
+    });
+});
