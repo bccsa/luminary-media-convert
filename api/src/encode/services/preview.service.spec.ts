@@ -2726,6 +2726,57 @@ describe('PreviewService — a session restored after a restart', () => {
         expect(await service.ensureReady('s1')).toBe(false);
         expect(ffmpeg.scanKeyframeGrid).not.toHaveBeenCalled();
     });
+
+    it('says why when the file has no video or audio to preview', async () => {
+        const service = new PreviewService(
+            makeSessionService({
+                filePath: '/tmp/video.mp4',
+                probeResult: makeProbe({ videoTracks: [], audioTracks: [] }),
+            }),
+            makeFfmpegService()
+        );
+
+        expect(await service.ensureReady('s1')).toBe(false);
+        expect(service.previewFailure('s1')).toBe(
+            'This file has no video or audio to preview.'
+        );
+    });
+
+    it('says why when the build stops with an error, and does not try it again', async () => {
+        mockMkdir.mockRejectedValueOnce(new Error('ENOSPC'));
+        const service = new PreviewService(
+            makeSessionService({
+                filePath: '/tmp/video.mp4',
+                probeResult: probe(),
+            }),
+            makeFfmpegService()
+        );
+
+        expect(await service.ensureReady('s1')).toBe(false);
+        expect(service.previewFailure('s1')).toBe(
+            'The preview could not be prepared.'
+        );
+
+        mockMkdir.mockClear();
+        expect(await service.ensureReady('s1')).toBe(false);
+        expect(mockMkdir).not.toHaveBeenCalled();
+    });
+
+    it('forgets a failed build when the session is deleted', async () => {
+        mockMkdir.mockRejectedValueOnce(new Error('ENOSPC'));
+        const service = new PreviewService(
+            makeSessionService({
+                filePath: '/tmp/video.mp4',
+                probeResult: probe(),
+            }),
+            makeFfmpegService()
+        );
+        await service.ensureReady('s1');
+
+        await service.destroy('s1');
+
+        expect(service.previewFailure('s1')).toBeUndefined();
+    });
 });
 
 describe('PreviewService — audio that starts after the segment does', () => {

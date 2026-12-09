@@ -113,6 +113,12 @@ const PREFETCH_SEGMENTS = 3;
 /** What the player is told when FFmpeg cannot make this file's preview. */
 const PREVIEW_FAILED = 'FFmpeg could not convert this file for the preview.';
 
+/** What the player is told when the file has nothing a preview could show. */
+const PREVIEW_NO_STREAMS = 'This file has no video or audio to preview.';
+
+/** What the player is told when building the preview stopped with an error. */
+const PREVIEW_BUILD_FAILED = 'The preview could not be prepared.';
+
 /**
  * How much of a copied rendition is kept on disk: about the last minute made,
  * and no more than this many bytes of it.
@@ -339,6 +345,12 @@ export class PreviewService {
     private readonly building = new Map<string, Promise<void>>();
     /** Sessions deleted while their preview was being built, which then stores nothing. */
     private readonly cancelled = new Set<string>();
+    /**
+     * Why a session's preview build ended without a preview. Kept so the
+     * player is told why instead of being sent the same miss again, and so
+     * the build is not tried again on every request.
+     */
+    private readonly buildFailures = new Map<string, string>();
     // Concurrency limiter for FFmpeg processes
     private activeCount = 0;
     private readonly waitQueue: Array<() => void> = [];
@@ -378,6 +390,9 @@ export class PreviewService {
                 this.logger.warn(
                     `No suitable video renditions for ${sessionId}`
                 );
+                if (this.sessionService.get(sessionId)) {
+                    this.buildFailures.set(sessionId, PREVIEW_NO_STREAMS);
+                }
                 return;
             }
             renditions = [
@@ -516,6 +531,7 @@ export class PreviewService {
             if (existing.rebuild) await existing.rebuild.catch(() => {});
             return this.states.has(sessionId);
         }
+        if (this.buildFailures.has(sessionId)) return false;
         const session = this.sessionService.get(sessionId);
         if (!session?.filePath || !session.probeResult) return false;
 
@@ -532,6 +548,13 @@ export class PreviewService {
             this.logger.warn(
                 `Could not rebuild the preview for ${sessionId}: ${(err as Error).message}`
             );
+            // A session deleted meanwhile has no one left to tell.
+            if (
+                !this.cancelled.delete(sessionId) &&
+                this.sessionService.get(sessionId)
+            ) {
+                this.buildFailures.set(sessionId, PREVIEW_BUILD_FAILED);
+            }
             return false;
         }
 
@@ -667,7 +690,10 @@ export class PreviewService {
 
     /** Why this session's preview cannot be made, once that is known. */
     previewFailure(sessionId: string): string | undefined {
-        return this.states.get(sessionId)?.failure;
+        return (
+            this.states.get(sessionId)?.failure ??
+            this.buildFailures.get(sessionId)
+        );
     }
 
     /**
@@ -756,6 +782,7 @@ export class PreviewService {
 
     async destroy(sessionId: string): Promise<void> {
         forgetPreviewSession(sessionId);
+        this.buildFailures.delete(sessionId);
         // A build still running would store its state after this returns.
         if (this.building.has(sessionId)) this.cancelled.add(sessionId);
         const state = this.states.get(sessionId);
