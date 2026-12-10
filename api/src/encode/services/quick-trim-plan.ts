@@ -147,6 +147,18 @@ export interface StreamGrid {
      * decode times are positive under -copyts.
      */
     reordersAtStart?: boolean;
+    /**
+     * Seconds between frames, when the probe knows the rate.
+     *
+     * A cut less than a frame before a keyframe has no frame between it and
+     * that keyframe, so the head bridge would be empty: an encode that writes
+     * nothing, and a run that falls back. With this set, such a cut counts as
+     * on the keyframe and its head is copied. The copy then starts up to a
+     * frame late, the same slop a bridge has, since a bridge also starts at
+     * the first frame at or after its cut. Without it, only an exact match
+     * counts.
+     */
+    frameInterval?: number;
 }
 
 export interface QuickTrimPart {
@@ -255,7 +267,8 @@ interface RangeJunctions {
 function junctionsFor(
     keyframes: number[],
     range: QuickTrimRange,
-    reordersAtStart = false
+    reordersAtStart = false,
+    frameInterval?: number
 ): RangeJunctions | null {
     // See StreamGrid.reordersAtStart: a copy span must not start at the
     // file's first keyframe on a B-frame stream, so that keyframe is neither
@@ -265,15 +278,25 @@ function junctionsFor(
         ? keyframes[0] + EPSILON
         : Number.NEGATIVE_INFINITY;
 
-    const headOnKeyframe = keyframes.some(
-        (k) => Math.abs(k - range.inSec) <= EPSILON && k > copyFloor
+    // The keyframe the head is on: exactly at the cut, or (see
+    // StreamGrid.frameInterval) the first frame after it.
+    const headWindow =
+        frameInterval !== undefined && frameInterval > EPSILON
+            ? frameInterval - EPSILON
+            : EPSILON;
+    const headKeyframe = keyframes.find(
+        (k) =>
+            k >= range.inSec - EPSILON &&
+            k - range.inSec < headWindow &&
+            k > copyFloor
     );
+    const headOnKeyframe = headKeyframe !== undefined;
     const tailOnKeyframe = keyframes.some(
         (k) => Math.abs(k - range.outSec) <= EPSILON
     );
 
     const inPoint = keyframes.find(
-        (k) => k > range.inSec + EPSILON && k > copyFloor
+        (k) => k > (headKeyframe ?? range.inSec) + EPSILON && k > copyFloor
     );
     let outPoint: number | undefined;
     for (const k of keyframes) {
@@ -402,7 +425,8 @@ export function planQuickTrim(
                 const junctions = junctionsFor(
                     stream.keyframes!,
                     range,
-                    stream.reordersAtStart
+                    stream.reordersAtStart,
+                    stream.frameInterval
                 );
                 if (!junctions) {
                     // Nothing whole to copy: re-encode just this range.
@@ -440,7 +464,8 @@ export function planQuickTrim(
                 ? junctionsFor(
                       reference.keyframes!,
                       range,
-                      reference.reordersAtStart
+                      reference.reordersAtStart,
+                      reference.frameInterval
                   )
                 : null;
             // No junctions: the reference bridges this range in thirds (or

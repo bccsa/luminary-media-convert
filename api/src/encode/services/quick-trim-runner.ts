@@ -1452,6 +1452,13 @@ async function runCopyPart(
     // Audio cuts on the output side, on the frame grid, and needs no check.
     if (target.kind === 'audio') return;
 
+    // On the planned start, or less than a frame after it: a head the planner
+    // put on the keyframe that is the first frame after the cut (see
+    // StreamGrid.frameInterval). The tolerance is half a frame, so twice it is
+    // one frame, and the next keyframe is always at least that far away.
+    const onStart = (at: number): boolean =>
+        at - job.start >= -ctx.tolerance && at - job.start < 2 * ctx.tolerance;
+
     const landed = await measureFirstPts(ctx.streamDirPath, first, 'video');
     if (landed === null) {
         throw new QuickTrimRunError(
@@ -1460,7 +1467,7 @@ async function runCopyPart(
             first.partIndex
         );
     }
-    if (Math.abs(landed - job.start) <= ctx.tolerance) return;
+    if (onStart(landed)) return;
 
     // target − landed IS the stream's hop under the landing rule, whichever
     // regime it is in — re-aiming with it is exact in one step for both.
@@ -1473,9 +1480,7 @@ async function runCopyPart(
     await run(bumped);
 
     const second = await measureFirstPts(ctx.streamDirPath, first, 'video');
-    if (second !== null && Math.abs(second - job.start) <= ctx.tolerance) {
-        return;
-    }
+    if (second !== null && onStart(second)) return;
     throw new QuickTrimRunError(
         `${label} could not be seeked to ${job.start.toFixed(3)}s ` +
             `(landed at ${landed.toFixed(3)}s, then ` +
