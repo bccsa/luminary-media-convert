@@ -345,6 +345,12 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
     }
 
     async onModuleDestroy(): Promise<void> {
+        // Marked cancelled before anything is killed, as a user cancel is.
+        // Killing reaches only the processes alive now, so without the flag a
+        // quick trim's queued jobs — and any job between two ffmpeg runs —
+        // would start new ones on the way out; and the killed bridges would
+        // read as a failed quick cut, whose answer is a full re-encode.
+        this.quickTrimCancelled = true;
         if (this.quickTrimProcesses.size > 0) {
             this.logger.log(
                 `Shutting down: killing ${this.quickTrimProcesses.size} ` +

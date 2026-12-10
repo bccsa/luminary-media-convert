@@ -185,6 +185,20 @@ export class QuickTrimCancelledError extends Error {
     }
 }
 
+/**
+ * A job found the run already given up when it came back from an await, and
+ * stopped rather than start ffmpeg or write output. Never the run's outcome:
+ * it is only thrown once the run has failed or been cancelled, and the run's
+ * `fail` keeps the first error and turns anything into a cancel when the run
+ * was cancelled.
+ */
+class QuickTrimAbandonedError extends Error {
+    constructor() {
+        super('Quick trim already abandoned');
+        this.name = 'QuickTrimAbandonedError';
+    }
+}
+
 /** One output stream: the directory it writes and what it is made of. */
 export interface QuickTrimStreamTarget {
     /** `stream_<name>`, matching the plan's `streamDir`. */
@@ -1171,6 +1185,14 @@ export async function runQuickTrim(
         deps.killRunningJobs?.();
     };
 
+    // Whether the run has been given up — failed or cancelled. Killing the
+    // running jobs reaches only the ffmpeg processes alive at that moment: a
+    // job then waiting for an encoder session, or inside an untracked ffprobe,
+    // comes back afterwards and would start a fresh ffmpeg into output already
+    // being discarded (or a directory a delete is removing). Each such point
+    // checks this first.
+    const abandoned = (): boolean => failure !== null || deps.isCancelled();
+
     const worker = async (): Promise<void> => {
         while (failure === null) {
             if (deps.isCancelled()) {
@@ -1187,7 +1209,11 @@ export async function runQuickTrim(
                     segmentDuration,
                     report,
                     tally,
+                    abandoned,
                 });
+                // A job can finish after the run was given up; assembling its
+                // stream would rewrite files nothing will use.
+                if (abandoned()) throw new QuickTrimAbandonedError();
                 doneWeight += Math.max(job.end - job.start, 0);
                 run.remaining -= 1;
                 if (run.remaining === 0) {
@@ -1266,6 +1292,8 @@ async function runOneJob(
         segmentDuration: number;
         report: (fraction: number, weight: number) => void;
         tally: QuickTrimTally;
+        /** True once the run has failed or been cancelled. */
+        abandoned: () => boolean;
     }
 ): Promise<void> {
     const weight = Math.max(job.end - job.start, 0);
@@ -1294,6 +1322,9 @@ async function runOneJob(
         // that.
         const bridgeStartedAt = Date.now();
         try {
+            // The wait can outlast the run: the killed bridges releasing their
+            // sessions is exactly what lets this one through.
+            if (ctx.abandoned()) throw new QuickTrimAbandonedError();
             await runBridgePart(
                 deps,
                 {
@@ -1302,6 +1333,7 @@ async function runOneJob(
                     target: run.target,
                     part: job.parts[0],
                     params: run.params,
+                    abandoned: ctx.abandoned,
                 },
                 onTime
             );
@@ -1335,6 +1367,7 @@ async function runOneJob(
             segmentDuration: ctx.segmentDuration,
             tolerance: run.tolerance,
             keyframeStep: run.streamPlan.keyframeStep,
+            abandoned: ctx.abandoned,
         },
         onTime
     );
@@ -1351,6 +1384,7 @@ async function runBridgePart(
         target: QuickTrimStreamTarget;
         part: QuickTrimPart;
         params: SourceVideoParams | null;
+        abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
 ): Promise<void> {
@@ -1372,7 +1406,9 @@ async function runBridgePart(
     try {
         await deps.runJob(args, onTime, label);
     } catch (err) {
-        if (!useGpu) throw err;
+        // A bridge killed because the run had already failed or been
+        // cancelled did not fail here, and must not be relaunched.
+        if (!useGpu || ctx.abandoned()) throw err;
         // Same fallback the preview takes: a hardware encoder can refuse for
         // reasons that have nothing to do with this input (session limits), and
         // a bridge is short enough that the CPU path costs nothing to try.
@@ -1409,6 +1445,7 @@ async function runCopyPart(
         segmentDuration: number;
         tolerance: number;
         keyframeStep?: number;
+        abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
 ): Promise<void> {
@@ -1477,6 +1514,9 @@ async function runCopyPart(
             ` — retrying from ${bumped.toFixed(3)}s`
     );
     await deletePartOutput(ctx.streamDirPath, first);
+    // The measurement is an ffprobe the run does not track, so a failure or
+    // cancel that killed the running jobs meanwhile did not stop this one.
+    if (ctx.abandoned()) throw new QuickTrimAbandonedError();
     await run(bumped);
 
     const second = await measureFirstPts(ctx.streamDirPath, first, 'video');

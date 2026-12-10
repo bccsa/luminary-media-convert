@@ -29,6 +29,7 @@ import {
     type QuickTrimStreamTarget,
 } from './quick-trim-runner.js';
 import {
+    acquireEncoderSession,
     heldEncoderSessions,
     MAX_HARDWARE_SESSIONS,
     resetEncoderSessions,
@@ -612,6 +613,37 @@ describe('quick trim runner', () => {
             // One measurement, for the single video copy job.
             expect(ptsAnswers).toHaveLength(0);
         });
+
+        it('does not re-seek once the run was cancelled during the measurement', async () => {
+            let cancelled = false;
+            const labels: string[] = [];
+            const muxer = fakeMuxer([]);
+            // Lands a GOP late, so the runner wants to re-seek.
+            ptsAnswers = [21.62];
+
+            const error = await runQuickTrim(
+                deps({
+                    concurrency: 1,
+                    isCancelled: () => cancelled,
+                    runJob: async (args, onTime, label) => {
+                        labels.push(label);
+                        await muxer(args, onTime, label);
+                        // The cancel lands after this job's ffmpeg finished,
+                        // while the runner measures it: nothing is running
+                        // for the cancel to kill.
+                        if (label.startsWith(`${VIDEO_DIR} copy`))
+                            cancelled = true;
+                    },
+                }),
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
+
+            expect(error).toBeInstanceOf(QuickTrimCancelledError);
+            expect(
+                labels.filter((l) => l.startsWith(`${VIDEO_DIR} copy`))
+            ).toHaveLength(1);
+        });
     });
 
     describe('assembly', () => {
@@ -1181,6 +1213,42 @@ describe('quick trim runner', () => {
 
             // A leaked permit is permanent for the process — enough of them
             // and every later encode deadlocks.
+            expect(heldEncoderSessions()).toBe(0);
+        });
+
+        it('never starts a bridge still waiting for a session when the run is cancelled', async () => {
+            let cancelled = false;
+            const labels: string[] = [];
+            const muxer = fakeMuxer([]);
+            ptsAnswers = [20.62, 20.62, 20.62];
+            // Every session held elsewhere, so each video bridge parks in the
+            // wait — where killing the running jobs does not reach it.
+            const held = await Promise.all(
+                Array.from({ length: MAX_HARDWARE_SESSIONS }, () =>
+                    acquireEncoderSession()
+                )
+            );
+
+            const running = runQuickTrim(
+                deps({
+                    isCancelled: () => cancelled,
+                    runJob: async (args, onTime, label) => {
+                        labels.push(label);
+                        await muxer(args, onTime, label);
+                    },
+                }),
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            cancelled = true;
+            for (const release of held) release();
+            const error = await running;
+
+            expect(error).toBeInstanceOf(QuickTrimCancelledError);
+            expect(
+                labels.filter((l) => l.startsWith(`${VIDEO_DIR} bridge`))
+            ).toEqual([]);
             expect(heldEncoderSessions()).toBe(0);
         });
     });
