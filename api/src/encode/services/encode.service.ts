@@ -1705,6 +1705,9 @@ export class EncodeService implements OnModuleInit {
                     kind: 'video',
                     keyframes: grid,
                     reordersAtStart: (track?.hasBFrames ?? 1) > 0,
+                    ...(track?.frameRate && track.frameRate > 0
+                        ? { frameInterval: 1 / track.frameRate }
+                        : {}),
                 });
             }
         } catch (err) {

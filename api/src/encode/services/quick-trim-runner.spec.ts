@@ -29,6 +29,7 @@ import {
     type QuickTrimStreamTarget,
 } from './quick-trim-runner.js';
 import {
+    acquireEncoderSession,
     heldEncoderSessions,
     MAX_HARDWARE_SESSIONS,
     resetEncoderSessions,
@@ -612,6 +613,73 @@ describe('quick trim runner', () => {
             // One measurement, for the single video copy job.
             expect(ptsAnswers).toHaveLength(0);
         });
+
+        it('accepts a copy that starts on the keyframe less than a frame after its cut', async () => {
+            const calls: JobCall[] = [];
+            // 50 fps (what the probe reports here): the cut at 20.605 is
+            // 15 ms before the keyframe at 20.62, so the head is copied and
+            // the copy starts on that keyframe, later than its cut.
+            const ranges = [{ inSec: 20.605, outSec: 40 }];
+            const plan = planQuickTrim({
+                streams: [
+                    {
+                        streamDir: VIDEO_DIR,
+                        kind: 'video',
+                        keyframes: grid(),
+                        frameInterval: 0.02,
+                    },
+                    { streamDir: AUDIO_DIR, kind: 'audio', keyframes: null },
+                ],
+                trimSegments: ranges,
+                segmentDuration: 6,
+            });
+            if (isQuickTrimRejection(plan)) throw new Error(plan.reason);
+            expect(plan.streams[0].parts[0].kind).toBe('copy');
+            ptsAnswers = [20.62];
+
+            await runQuickTrim(
+                deps({ runJob: fakeMuxer(calls) }),
+                options(outputDir, ranges),
+                plan
+            );
+
+            // Landing 15 ms late is more than the half-frame tolerance, but it
+            // is the start the planner chose: no re-seek.
+            expect(
+                calls.filter((c) => c.label.startsWith(`${VIDEO_DIR} copy`))
+            ).toHaveLength(1);
+        });
+
+        it('does not re-seek once the run was cancelled during the measurement', async () => {
+            let cancelled = false;
+            const labels: string[] = [];
+            const muxer = fakeMuxer([]);
+            // Lands a GOP late, so the runner wants to re-seek.
+            ptsAnswers = [21.62];
+
+            const error = await runQuickTrim(
+                deps({
+                    concurrency: 1,
+                    isCancelled: () => cancelled,
+                    runJob: async (args, onTime, label) => {
+                        labels.push(label);
+                        await muxer(args, onTime, label);
+                        // The cancel lands after this job's ffmpeg finished,
+                        // while the runner measures it: nothing is running
+                        // for the cancel to kill.
+                        if (label.startsWith(`${VIDEO_DIR} copy`))
+                            cancelled = true;
+                    },
+                }),
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
+
+            expect(error).toBeInstanceOf(QuickTrimCancelledError);
+            expect(
+                labels.filter((l) => l.startsWith(`${VIDEO_DIR} copy`))
+            ).toHaveLength(1);
+        });
     });
 
     describe('assembly', () => {
@@ -1037,6 +1105,41 @@ describe('quick trim runner', () => {
 
             expect(error).toBeInstanceOf(QuickTrimCancelledError);
         });
+
+        it('reports a bridge killed by a cancel as a cancel, not a failed bridge', async () => {
+            let cancelled = false;
+            const muxer = fakeMuxer([]);
+            ptsAnswers = [20.62];
+            const d = deps({
+                concurrency: 1,
+                isCancelled: () => cancelled,
+                runJob: async (args, onTime, label) => {
+                    if (label.startsWith(`${VIDEO_DIR} bridge`)) {
+                        cancelled = true;
+                        throw new Error(
+                            'FFmpeg exited with code null (signal: SIGTERM)'
+                        );
+                    }
+                    await muxer(args, onTime, label);
+                },
+            });
+
+            const error = await runQuickTrim(
+                d,
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
+
+            // A failed bridge would hand the session to a full re-encode; a
+            // killed one must not.
+            expect(error).toBeInstanceOf(QuickTrimCancelledError);
+            const warnings = vi
+                .mocked(d.logger.warn)
+                .mock.calls.map((call) => String(call[0]));
+            expect(warnings.some((w) => /bridge \d+ failed/.test(w))).toBe(
+                false
+            );
+        });
     });
 
     describe('the job pool', () => {
@@ -1163,24 +1266,72 @@ describe('quick trim runner', () => {
         it('releases the session when a bridge fails', async () => {
             const muxer = fakeMuxer([]);
             ptsAnswers = [20.62];
+            const d = deps({
+                runJob: async (args, onTime, label) => {
+                    if (label.startsWith(`${VIDEO_DIR} bridge`)) {
+                        throw new Error('encoder refused to open');
+                    }
+                    await muxer(args, onTime, label);
+                },
+            });
 
-            await expect(
-                runQuickTrim(
-                    deps({
-                        runJob: async (args, onTime, label) => {
-                            if (label.startsWith(`${VIDEO_DIR} bridge`)) {
-                                throw new Error('encoder refused to open');
-                            }
-                            await muxer(args, onTime, label);
-                        },
-                    }),
-                    options(outputDir),
-                    makePlan()
-                )
-            ).rejects.toThrow('encoder refused to open');
+            const error = await runQuickTrim(
+                d,
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
 
+            // A failed bridge is a failed quick cut, which the caller answers
+            // with a full re-encode. The reason it shows is one line; what
+            // ffmpeg said goes to the log.
+            expect(error).toBeInstanceOf(QuickTrimRunError);
+            expect((error as Error).message).toMatch(
+                /^stream_v bridge \d+ could not be encoded on cpu$/
+            );
+            const warnings = vi
+                .mocked(d.logger.warn)
+                .mock.calls.map((call) => String(call[0]));
+            expect(
+                warnings.some((w) => w.includes('encoder refused to open'))
+            ).toBe(true);
             // A leaked permit is permanent for the process — enough of them
             // and every later encode deadlocks.
+            expect(heldEncoderSessions()).toBe(0);
+        });
+
+        it('never starts a bridge still waiting for a session when the run is cancelled', async () => {
+            let cancelled = false;
+            const labels: string[] = [];
+            const muxer = fakeMuxer([]);
+            ptsAnswers = [20.62, 20.62, 20.62];
+            // Every session held elsewhere, so each video bridge parks in the
+            // wait — where killing the running jobs does not reach it.
+            const held = await Promise.all(
+                Array.from({ length: MAX_HARDWARE_SESSIONS }, () =>
+                    acquireEncoderSession()
+                )
+            );
+
+            const running = runQuickTrim(
+                deps({
+                    isCancelled: () => cancelled,
+                    runJob: async (args, onTime, label) => {
+                        labels.push(label);
+                        await muxer(args, onTime, label);
+                    },
+                }),
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            cancelled = true;
+            for (const release of held) release();
+            const error = await running;
+
+            expect(error).toBeInstanceOf(QuickTrimCancelledError);
+            expect(
+                labels.filter((l) => l.startsWith(`${VIDEO_DIR} bridge`))
+            ).toEqual([]);
             expect(heldEncoderSessions()).toBe(0);
         });
     });
