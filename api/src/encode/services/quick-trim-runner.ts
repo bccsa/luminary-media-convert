@@ -72,7 +72,7 @@ import type {
     TrimSegmentDto,
     VideoRenditionDto,
 } from '../dto/encode-config.dto.js';
-import { ffprobeBin } from './ffbin.js';
+import { ffprobeBin, hlsOutputPath } from './ffbin.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
 import {
     neutralizeEditList,
@@ -353,10 +353,14 @@ function hlsOutputArgs(
         partInitName(part),
         '-start_number',
         String(part.startNumber),
+        // `/` separators, never `join()` alone: the muxer puts the init file
+        // beside the playlist only if it can find a `/` in the playlist path.
+        // On Windows it found none, wrote the init into ffmpeg's working
+        // directory, and every quick cut fell back. See hlsOutputPath.
         '-hls_segment_filename',
-        join(streamDirPath, 'segment_%07d.m4s'),
+        hlsOutputPath(streamDirPath, 'segment_%07d.m4s'),
         '-y',
-        join(streamDirPath, partPlaylistName(part)),
+        hlsOutputPath(streamDirPath, partPlaylistName(part)),
     ];
 }
 

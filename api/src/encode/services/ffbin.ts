@@ -12,6 +12,8 @@
  * constructed at any point afterwards all agree.
  */
 
+import { join } from 'path';
+
 /** The ffmpeg executable to spawn: `FFMPEG_PATH`, else PATH lookup. */
 export const ffmpegBin = (): string => process.env.FFMPEG_PATH || 'ffmpeg';
 
@@ -31,3 +33,29 @@ export const shellQuote = (bin: string): string =>
 
 /** {@link ffmpegBin} quoted for a shell command line. */
 export const ffmpegShellBin = (): string => shellQuote(ffmpegBin());
+
+/**
+ * An output path for FFmpeg's HLS muxer, always with `/` separators.
+ *
+ * These strings do not stay on the filesystem: the muxer derives the URIs it
+ * writes into `master.m3u8` from the playlist path it was given. `join()` is
+ * platform-specific, so on Windows the master came out carrying
+ * `stream_720p_1280x720\playlist.m3u8` — a backslash is not a separator in a
+ * URL, so a player resolves the whole thing as one filename, fetches the wrong
+ * base, and every `#EXT-X-MAP` init 404s. The collection uploads perfectly and
+ * is unplayable, on Windows only.
+ *
+ * The muxer also places the fMP4 init file (`-hls_fmp4_init_filename`) next to
+ * the playlist by cutting the playlist path at its last `/` — and only `/`
+ * (`strrchr(m3u8_name, '/')` in libavformat/hlsenc.c). Given a path made of
+ * backslashes it finds none and writes the init into ffmpeg's working
+ * directory instead, where nothing reading the stream directory finds it. That
+ * made every quick cut on Windows fall back to a full re-encode: the first
+ * copy part's start could never be measured.
+ *
+ * FFmpeg accepts forward slashes on Windows (`C:/…`), so normalising costs
+ * nothing and keeps the playlists spec-correct wherever they were produced.
+ */
+export function hlsOutputPath(...parts: string[]): string {
+    return join(...parts).replace(/\\/g, '/');
+}
