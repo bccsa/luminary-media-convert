@@ -159,3 +159,57 @@ export function saveContentPreset(
         // form works identically without it.
     }
 }
+
+/**
+ * The top-level Copy and VBR switches, remembered across every source.
+ *
+ * Global rather than keyed by layout, because they record how the operator
+ * likes to work, not what one camera produced: someone who wants CBR wants it
+ * on next week's file too. Kept under its own key for the reason the preset is.
+ *
+ * `copyPreAbr` only ever describes a source that already carries its own
+ * ladder — the one kind of file where copying is a choice at all. Anything
+ * else opens re-encoding whatever is stored here.
+ */
+const STREAM_MODE_STORAGE_KEY = 'luminary_stream_modes';
+
+export interface StoredStreamModes {
+    /** Copy a source that already carries its own ladder. */
+    copyPreAbr?: boolean;
+    /** Re-encode with VBR rather than a fixed bitrate. */
+    vbr?: boolean;
+}
+
+/**
+ * What the switches were last set to. A field that is not a boolean is
+ * dropped, and a store that cannot be read is an empty one — the switches then
+ * fall back to the form's own defaults.
+ */
+export function getStoredStreamModes(): StoredStreamModes {
+    try {
+        const raw = localStorage.getItem(STREAM_MODE_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+            return {};
+        const { copyPreAbr, vbr } = parsed as Record<string, unknown>;
+        return {
+            ...(typeof copyPreAbr === 'boolean' ? { copyPreAbr } : {}),
+            ...(typeof vbr === 'boolean' ? { vbr } : {}),
+        };
+    } catch {
+        return {};
+    }
+}
+
+/** Merge `patch` into what is remembered. */
+export function saveStreamModes(patch: StoredStreamModes): void {
+    try {
+        localStorage.setItem(
+            STREAM_MODE_STORAGE_KEY,
+            JSON.stringify({ ...getStoredStreamModes(), ...patch })
+        );
+    } catch {
+        // Same bargain as `saveConfig`: a convenience, not a requirement.
+    }
+}
