@@ -614,6 +614,42 @@ describe('quick trim runner', () => {
             expect(ptsAnswers).toHaveLength(0);
         });
 
+        it('accepts a copy that starts on the keyframe less than a frame after its cut', async () => {
+            const calls: JobCall[] = [];
+            // 50 fps (what the probe reports here): the cut at 20.605 is
+            // 15 ms before the keyframe at 20.62, so the head is copied and
+            // the copy starts on that keyframe, later than its cut.
+            const ranges = [{ inSec: 20.605, outSec: 40 }];
+            const plan = planQuickTrim({
+                streams: [
+                    {
+                        streamDir: VIDEO_DIR,
+                        kind: 'video',
+                        keyframes: grid(),
+                        frameInterval: 0.02,
+                    },
+                    { streamDir: AUDIO_DIR, kind: 'audio', keyframes: null },
+                ],
+                trimSegments: ranges,
+                segmentDuration: 6,
+            });
+            if (isQuickTrimRejection(plan)) throw new Error(plan.reason);
+            expect(plan.streams[0].parts[0].kind).toBe('copy');
+            ptsAnswers = [20.62];
+
+            await runQuickTrim(
+                deps({ runJob: fakeMuxer(calls) }),
+                options(outputDir, ranges),
+                plan
+            );
+
+            // Landing 15 ms late is more than the half-frame tolerance, but it
+            // is the start the planner chose: no re-seek.
+            expect(
+                calls.filter((c) => c.label.startsWith(`${VIDEO_DIR} copy`))
+            ).toHaveLength(1);
+        });
+
         it('does not re-seek once the run was cancelled during the measurement', async () => {
             let cancelled = false;
             const labels: string[] = [];

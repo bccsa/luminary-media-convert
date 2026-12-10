@@ -474,6 +474,65 @@ describe('planQuickTrim', () => {
         });
     });
 
+    describe('a cut within a frame of a keyframe', () => {
+        // 25 fps: a frame every 40 ms, keyframes at 3.06, 4.06, …
+        const stream25 = (): StreamGrid => ({
+            ...videoStream('stream_v0', 0.06),
+            frameInterval: 0.04,
+        });
+
+        it('copies the head when the cut is less than a frame before a keyframe', () => {
+            // No frame between 3.03 and the keyframe at 3.06: a head bridge
+            // would encode nothing.
+            const result = plan([stream25()], [{ inSec: 3.03, outSec: 7.5 }]);
+
+            expect(
+                result.streams[0].parts.map((p) => [p.kind, p.start, p.end])
+            ).toEqual([
+                ['copy', 3.03, 4.06],
+                ['copy', 4.06, 7.06],
+                ['bridge', 7.06, 7.5],
+            ]);
+        });
+
+        it('bridges the head when no keyframe is less than a frame after the cut', () => {
+            // A whole frame before the keyframe: that frame needs the bridge.
+            const frameBefore = plan(
+                [stream25()],
+                [{ inSec: 3.02, outSec: 7.5 }]
+            );
+            // Just after a keyframe: the rule never reaches back to it.
+            const justAfter = plan(
+                [stream25()],
+                [{ inSec: 3.07, outSec: 7.5 }]
+            );
+
+            expect(frameBefore.streams[0].parts[0]).toMatchObject({
+                kind: 'bridge',
+                start: 3.02,
+                end: 3.06,
+            });
+            expect(justAfter.streams[0].parts[0]).toMatchObject({
+                kind: 'bridge',
+                start: 3.07,
+                end: 4.06,
+            });
+        });
+
+        it('needs the cut exactly on the keyframe when the frame rate is unknown', () => {
+            const result = plan(
+                [videoStream('stream_v0', 0.06)],
+                [{ inSec: 3.03, outSec: 7.5 }]
+            );
+
+            expect(result.streams[0].parts[0]).toMatchObject({
+                kind: 'bridge',
+                start: 3.03,
+                end: 3.06,
+            });
+        });
+    });
+
     describe('rejections', () => {
         it('rejects a kept range too short to bridge, naming the stream', () => {
             const result = rejection(referenceStreams(), [
