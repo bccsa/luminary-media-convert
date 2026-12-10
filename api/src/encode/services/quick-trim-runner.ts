@@ -72,7 +72,7 @@ import type {
     TrimSegmentDto,
     VideoRenditionDto,
 } from '../dto/encode-config.dto.js';
-import { ffprobeBin } from './ffbin.js';
+import { ffprobeBin, hlsOutputPath } from './ffbin.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
 import {
     neutralizeEditList,
@@ -182,6 +182,20 @@ export class QuickTrimCancelledError extends Error {
     constructor() {
         super('Quick trim cancelled');
         this.name = 'QuickTrimCancelledError';
+    }
+}
+
+/**
+ * A job found the run already given up when it came back from an await, and
+ * stopped rather than start ffmpeg or write output. Never the run's outcome:
+ * it is only thrown once the run has failed or been cancelled, and the run's
+ * `fail` keeps the first error and turns anything into a cancel when the run
+ * was cancelled.
+ */
+class QuickTrimAbandonedError extends Error {
+    constructor() {
+        super('Quick trim already abandoned');
+        this.name = 'QuickTrimAbandonedError';
     }
 }
 
@@ -353,10 +367,14 @@ function hlsOutputArgs(
         partInitName(part),
         '-start_number',
         String(part.startNumber),
+        // `/` separators, never `join()` alone: the muxer puts the init file
+        // beside the playlist only if it can find a `/` in the playlist path.
+        // On Windows it found none, wrote the init into ffmpeg's working
+        // directory, and every quick cut fell back. See hlsOutputPath.
         '-hls_segment_filename',
-        join(streamDirPath, 'segment_%07d.m4s'),
+        hlsOutputPath(streamDirPath, 'segment_%07d.m4s'),
         '-y',
-        join(streamDirPath, partPlaylistName(part)),
+        hlsOutputPath(streamDirPath, partPlaylistName(part)),
     ];
 }
 
@@ -1167,6 +1185,14 @@ export async function runQuickTrim(
         deps.killRunningJobs?.();
     };
 
+    // Whether the run has been given up — failed or cancelled. Killing the
+    // running jobs reaches only the ffmpeg processes alive at that moment: a
+    // job then waiting for an encoder session, or inside an untracked ffprobe,
+    // comes back afterwards and would start a fresh ffmpeg into output already
+    // being discarded (or a directory a delete is removing). Each such point
+    // checks this first.
+    const abandoned = (): boolean => failure !== null || deps.isCancelled();
+
     const worker = async (): Promise<void> => {
         while (failure === null) {
             if (deps.isCancelled()) {
@@ -1183,7 +1209,11 @@ export async function runQuickTrim(
                     segmentDuration,
                     report,
                     tally,
+                    abandoned,
                 });
+                // A job can finish after the run was given up; assembling its
+                // stream would rewrite files nothing will use.
+                if (abandoned()) throw new QuickTrimAbandonedError();
                 doneWeight += Math.max(job.end - job.start, 0);
                 run.remaining -= 1;
                 if (run.remaining === 0) {
@@ -1262,6 +1292,8 @@ async function runOneJob(
         segmentDuration: number;
         report: (fraction: number, weight: number) => void;
         tally: QuickTrimTally;
+        /** True once the run has failed or been cancelled. */
+        abandoned: () => boolean;
     }
 ): Promise<void> {
     const weight = Math.max(job.end - job.start, 0);
@@ -1290,6 +1322,9 @@ async function runOneJob(
         // that.
         const bridgeStartedAt = Date.now();
         try {
+            // The wait can outlast the run: the killed bridges releasing their
+            // sessions is exactly what lets this one through.
+            if (ctx.abandoned()) throw new QuickTrimAbandonedError();
             await runBridgePart(
                 deps,
                 {
@@ -1298,6 +1333,7 @@ async function runOneJob(
                     target: run.target,
                     part: job.parts[0],
                     params: run.params,
+                    abandoned: ctx.abandoned,
                 },
                 onTime
             );
@@ -1331,6 +1367,7 @@ async function runOneJob(
             segmentDuration: ctx.segmentDuration,
             tolerance: run.tolerance,
             keyframeStep: run.streamPlan.keyframeStep,
+            abandoned: ctx.abandoned,
         },
         onTime
     );
@@ -1347,6 +1384,7 @@ async function runBridgePart(
         target: QuickTrimStreamTarget;
         part: QuickTrimPart;
         params: SourceVideoParams | null;
+        abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
 ): Promise<void> {
@@ -1365,31 +1403,31 @@ async function runBridgePart(
         useGpu,
     });
 
+    // A failed bridge ends the quick cut and hands the session to the full
+    // re-encode, which is always available: a bridge is the one job here that
+    // opens an encoder, and an encoder can refuse what a stream copy never
+    // asks of it — the source's own pixel format and profile, at full size, or
+    // a session another application is holding.
+    //
+    // Not retried on the CPU, for the reasons the preview dropped its own
+    // retry. The FFmpeg we ship has no software H.264 encoder, so a libx264
+    // retry could only fail on a missing encoder and report that instead of
+    // the hardware error. And it fired on bridges this run had killed itself:
+    // when another job fails, killRunningJobs ends the bridges still running,
+    // and each came back as a "failure on nvidia" relaunched on the CPU.
     try {
         await deps.runJob(args, onTime, label);
     } catch (err) {
-        if (!useGpu) throw err;
-        // Same fallback the preview takes: a hardware encoder can refuse for
-        // reasons that have nothing to do with this input (session limits), and
-        // a bridge is short enough that the CPU path costs nothing to try.
-        deps.logger.warn(
-            `${label} failed on ${deps.accelMode}, retrying on CPU: ` +
-                `${(err as Error).message}`
-        );
-        await deletePartOutput(ctx.streamDirPath, part);
-        await deps.runJob(
-            buildBridgeArgs({
-                inputPath: ctx.inputPath,
-                streamDirPath: ctx.streamDirPath,
-                sourceTrackIndex: target.sourceTrackIndex,
-                part,
-                rendition: target.rendition,
-                params: ctx.params,
-                accelMode: 'cpu',
-                useGpu: false,
-            }),
-            onTime,
-            label
+        // Killed because the run had already failed or been cancelled: that
+        // outcome is settled, and this is not a second one.
+        if (ctx.abandoned()) throw err;
+        // The whole of ffmpeg's report in the log; the error carries one line,
+        // because it becomes the session's fallback note.
+        deps.logger.warn(`${label} failed: ${(err as Error).message}`);
+        throw new QuickTrimRunError(
+            `${label} could not be encoded on ${useGpu ? deps.accelMode : 'cpu'}`,
+            target.streamDir,
+            part.partIndex
         );
     }
 }
@@ -1405,6 +1443,7 @@ async function runCopyPart(
         segmentDuration: number;
         tolerance: number;
         keyframeStep?: number;
+        abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
 ): Promise<void> {
@@ -1448,6 +1487,13 @@ async function runCopyPart(
     // Audio cuts on the output side, on the frame grid, and needs no check.
     if (target.kind === 'audio') return;
 
+    // On the planned start, or less than a frame after it: a head the planner
+    // put on the keyframe that is the first frame after the cut (see
+    // StreamGrid.frameInterval). The tolerance is half a frame, so twice it is
+    // one frame, and the next keyframe is always at least that far away.
+    const onStart = (at: number): boolean =>
+        at - job.start >= -ctx.tolerance && at - job.start < 2 * ctx.tolerance;
+
     const landed = await measureFirstPts(ctx.streamDirPath, first, 'video');
     if (landed === null) {
         throw new QuickTrimRunError(
@@ -1456,7 +1502,7 @@ async function runCopyPart(
             first.partIndex
         );
     }
-    if (Math.abs(landed - job.start) <= ctx.tolerance) return;
+    if (onStart(landed)) return;
 
     // target − landed IS the stream's hop under the landing rule, whichever
     // regime it is in — re-aiming with it is exact in one step for both.
@@ -1466,12 +1512,13 @@ async function runCopyPart(
             ` — retrying from ${bumped.toFixed(3)}s`
     );
     await deletePartOutput(ctx.streamDirPath, first);
+    // The measurement is an ffprobe the run does not track, so a failure or
+    // cancel that killed the running jobs meanwhile did not stop this one.
+    if (ctx.abandoned()) throw new QuickTrimAbandonedError();
     await run(bumped);
 
     const second = await measureFirstPts(ctx.streamDirPath, first, 'video');
-    if (second !== null && Math.abs(second - job.start) <= ctx.tolerance) {
-        return;
-    }
+    if (second !== null && onStart(second)) return;
     throw new QuickTrimRunError(
         `${label} could not be seeked to ${job.start.toFixed(3)}s ` +
             `(landed at ${landed.toFixed(3)}s, then ` +
