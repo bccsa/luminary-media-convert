@@ -297,12 +297,17 @@ fi
 # Narrow on the way out, wide on the way in: we control what is written, not what
 # users hand us. Encoders and muxers are an allow-list; decoders, demuxers and
 # parsers stay complete, or somebody's ProRes/MXF/VP9 source stops opening.
-encoders="aac,libwebp,mjpeg,pcm_s16le"
+#
+# `rawvideo` (encoder and muxer) is how ProbeService's angle detection reads
+# its tiny greyscale sample frames: `-f rawvideo pipe:1`. Without it every
+# grab fails, detection gives up, and an ABR ladder in one file is offered as
+# one angle per quality.
+encoders="aac,libwebp,mjpeg,pcm_s16le,rawvideo"
 # Configure uses FFmpeg's *internal* names, which are not always the names you
 # pass to `-f`: raw PCM is `-f s16le` on the command line but `pcm_s16le` here.
 # Getting it wrong is silent — configure accepted `s16le`, the build succeeded,
 # and WaveformService's `-f s16le` then had no muxer to write with.
-muxers="hls,mp4,mpegts,image2,pcm_s16le,null,segment,webp"
+muxers="hls,mp4,mpegts,image2,pcm_s16le,null,segment,webp,rawvideo"
 demuxers=""   # empty = leave every demuxer enabled
 
 case "$target" in
