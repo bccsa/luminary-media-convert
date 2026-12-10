@@ -2119,7 +2119,7 @@ describe('EncodeConfigForm restoring a failed encode', () => {
             props: { probeResult: probe, byteRange: true, restoreConfig },
         });
 
-        await wrapper.find('[data-test="ladder-mode-copy"]').trigger('click');
+        await wrapper.find('[data-test="stream-copy-on"]').trigger('click');
         const config = (wrapper.vm as any).buildEncodeConfig() as EncodeConfig;
         const angleOf = (track: number) =>
             config.videoRenditions!.find((r) => r.sourceTrackIndex === track)
@@ -2178,11 +2178,9 @@ describe('EncodeConfigForm restoring a failed encode', () => {
         };
 
         expect(unplayed()).toEqual([]);
-        await wrapper
-            .find('[data-test="ladder-mode-reencode"]')
-            .trigger('click');
+        await wrapper.find('[data-test="stream-copy-off"]').trigger('click');
         expect(unplayed()).toEqual([]);
-        await wrapper.find('[data-test="ladder-mode-copy"]').trigger('click');
+        await wrapper.find('[data-test="stream-copy-on"]').trigger('click');
         expect(unplayed()).toEqual([]);
     });
 
@@ -2310,7 +2308,7 @@ describe('EncodeConfigForm doubtful angle groupings', () => {
         // Still the operator's to choose once they have looked.
         expect(
             wrapper
-                .find('[data-test="ladder-mode-copy"]')
+                .find('[data-test="stream-copy-on"]')
                 .attributes('disabled')
         ).toBeUndefined();
     });
