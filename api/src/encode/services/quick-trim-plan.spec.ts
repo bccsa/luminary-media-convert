@@ -4,6 +4,7 @@ import {
     isQuickTrimRejection,
     estimateSegmentsForPart,
     MAX_PARTS_PER_STREAM,
+    MIN_BRIDGED_RANGE_SECONDS,
     PART_NUMBER_STRIDE,
     type QuickTrimPlan,
     type QuickTrimRejection,
@@ -417,28 +418,76 @@ describe('planQuickTrim', () => {
         });
     });
 
-    describe('rejections', () => {
-        it('rejects a kept range shorter than a GOP, naming the stream', () => {
-            const result = rejection(referenceStreams(), [
-                { inSec: 2.5, outSec: 3.4 },
+    describe('ranges with no whole GOP', () => {
+        it('bridges a kept range shorter than a GOP in thirds', () => {
+            // No stream has two keyframes inside 2.25→3, so nothing is copied.
+            const result = plan(referenceStreams(), [
+                { inSec: 2.25, outSec: 3 },
             ]);
+            const thirds = [
+                [2.25, 2.5],
+                [2.5, 2.75],
+                [2.75, 3],
+            ];
 
-            expect(result.reason).toContain('stream_v0');
-            expect(result.reason).toContain('2.500');
-            expect(result.reason).toContain('3.400');
+            for (const stream of result.streams.slice(0, 3)) {
+                expect(stream.parts.map((p) => p.kind)).toEqual([
+                    'bridge',
+                    'bridge',
+                    'bridge',
+                ]);
+                expect(stream.parts.map((p) => [p.start, p.end])).toEqual(
+                    thirds
+                );
+            }
+            // Audio splits where the reference video stream does.
+            const audio = result.streams[3];
+            expect(audio.parts.map((p) => p.kind)).toEqual([
+                'copy',
+                'copy',
+                'copy',
+            ]);
+            expect(audio.parts.map((p) => [p.start, p.end])).toEqual(thirds);
         });
 
-        it('rejects a range that clears one grid but not another', () => {
-            const result = rejection(
+        it('bridges a range that clears one grid but not another, keeping the part count', () => {
+            const result = plan(
                 [
                     videoStream('stream_v0', 0.06),
                     videoStream('stream_v1', 0.62),
                 ],
                 // 0.06-grid keeps 3.06→4.06; the 0.62 grid has only 3.62 inside.
-                [{ inSec: 2.7, outSec: 4.4 }]
+                [{ inSec: 2.75, outSec: 4.25 }]
             );
 
-            expect(result.reason).toContain('stream_v1');
+            const [v0, v1] = result.streams;
+            expect(v0.parts.map((p) => [p.kind, p.start, p.end])).toEqual([
+                ['bridge', 2.75, 3.06],
+                ['copy', 3.06, 4.06],
+                ['bridge', 4.06, 4.25],
+            ]);
+            expect(v1.parts.map((p) => [p.kind, p.start, p.end])).toEqual([
+                ['bridge', 2.75, 3.25],
+                ['bridge', 3.25, 3.75],
+                ['bridge', 3.75, 4.25],
+            ]);
+        });
+    });
+
+    describe('rejections', () => {
+        it('rejects a kept range too short to bridge, naming the stream', () => {
+            const result = rejection(referenceStreams(), [
+                { inSec: 2.5, outSec: 2.9 },
+            ]);
+
+            expect(result.reason).toContain('stream_v0');
+            expect(result.reason).toContain('2.500');
+            expect(result.reason).toContain('2.900');
+            expect(result.reason).toContain('400 ms');
+            // The minimum itself is bridged.
+            plan(referenceStreams(), [
+                { inSec: 2.5, outSec: 2.5 + MIN_BRIDGED_RANGE_SECONDS },
+            ]);
         });
 
         it('rejects more parts than the segment numbering allows', () => {

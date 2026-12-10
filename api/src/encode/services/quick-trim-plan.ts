@@ -14,6 +14,12 @@
  * keyframe (needing no bridge) must still split there rather than emit one part
  * where its neighbours emit two. Part boundaries may differ between streams by
  * up to a GOP; the count may not.
+ *
+ * A kept range with no whole GOP inside it has nothing to copy, so it is
+ * re-encoded whole, as three bridges splitting it in thirds. It costs that
+ * range's few seconds of encoding and nothing else. Rejecting it instead would
+ * re-encode every stream of the whole output, because a rejected plan falls
+ * back to the precise path.
  */
 
 /**
@@ -22,6 +28,16 @@
  * keyframe by the UI will not compare equal to it without a tolerance.
  */
 const EPSILON = 1e-6;
+
+/**
+ * The shortest kept range the plan can produce, seconds.
+ *
+ * A range with no whole GOP inside it becomes three bridges, and each bridge
+ * has to hold at least one frame or its encode writes nothing. A third of half
+ * a second holds a frame at any rate down to 6 fps. Anything shorter is a
+ * sliver an edit left behind rather than material, and stays a rejection.
+ */
+export const MIN_BRIDGED_RANGE_SECONDS = 0.5;
 
 /** Median gap between consecutive keyframes, or undefined below two. */
 function medianStep(keyframes: number[]): number | undefined {
@@ -270,15 +286,25 @@ function junctionsFor(
     return { inPoint, outPoint, headOnKeyframe, tailOnKeyframe };
 }
 
-function rejectRange(
+/**
+ * Where a range splits when it has no copy span of its own: in thirds. Every
+ * stream splits a range like this the same way, so their part counts match.
+ */
+function thirdsOf(range: QuickTrimRange): [number, number] {
+    const third = (range.outSec - range.inSec) / 3;
+    return [range.inSec + third, range.outSec - third];
+}
+
+function rejectSliver(
     streamDir: string,
     range: QuickTrimRange
 ): QuickTrimRejection {
+    const ms = Math.round((range.outSec - range.inSec) * 1000);
     return {
         reason:
-            `Stream ${streamDir} has no whole keyframe interval inside the ` +
-            `kept range ${range.inSec.toFixed(3)}–${range.outSec.toFixed(3)}s ` +
-            `— the range is shorter than one GOP on this stream`,
+            `Kept range ${range.inSec.toFixed(3)}–${range.outSec.toFixed(3)}s ` +
+            `is only ${ms} ms long, too short to cut on stream ${streamDir} ` +
+            `(at least ${MIN_BRIDGED_RANGE_SECONDS * 1000} ms is needed)`,
     };
 }
 
@@ -378,7 +404,18 @@ export function planQuickTrim(
                     range,
                     stream.reordersAtStart
                 );
-                if (!junctions) return rejectRange(stream.streamDir, range);
+                if (!junctions) {
+                    // Nothing whole to copy: re-encode just this range.
+                    if (range.outSec - range.inSec < MIN_BRIDGED_RANGE_SECONDS)
+                        return rejectSliver(stream.streamDir, range);
+                    const [first, second] = thirdsOf(range);
+                    appendParts(parts, rangeIndex, [
+                        { kind: 'bridge', start: range.inSec, end: first },
+                        { kind: 'bridge', start: first, end: second },
+                        { kind: 'bridge', start: second, end: range.outSec },
+                    ]);
+                    continue;
+                }
                 appendParts(parts, rangeIndex, [
                     {
                         kind: junctions.headOnKeyframe ? 'copy' : 'bridge',
@@ -406,11 +443,12 @@ export function planQuickTrim(
                       reference.reordersAtStart
                   )
                 : null;
-            if (reference && !junctions)
-                return rejectRange(reference.streamDir, range);
-            const third = (range.outSec - range.inSec) / 3;
-            const inPoint = junctions?.inPoint ?? range.inSec + third;
-            const outPoint = junctions?.outPoint ?? range.outSec - third;
+            // No junctions: the reference bridges this range in thirds (or
+            // rejects it as a sliver), or there is no video at all. Thirds
+            // either way.
+            const [first, second] = thirdsOf(range);
+            const inPoint = junctions?.inPoint ?? first;
+            const outPoint = junctions?.outPoint ?? second;
             appendParts(parts, rangeIndex, [
                 { kind: 'copy', start: range.inSec, end: inPoint },
                 { kind: 'copy', start: inPoint, end: outPoint },
