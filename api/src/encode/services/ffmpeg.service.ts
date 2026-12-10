@@ -43,7 +43,7 @@ import type {
     TrimSegmentDto,
 } from '../dto/encode-config.dto.js';
 import dotenv from 'dotenv';
-import { ffmpegBin, ffprobeBin } from './ffbin.js';
+import { ffmpegBin, ffprobeBin, hlsOutputPath } from './ffbin.js';
 import { checkFfmpeg } from './ffmpeg-availability.js';
 import { ALIGNMENT_TOLERANCE_SECONDS } from './copy-mode-eligibility.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
@@ -205,23 +205,9 @@ export function audioWarmUpStart(
     return Math.max(0, boundary - warmUp) * frame;
 }
 
-/**
- * An output path for FFmpeg's HLS muxer, always with `/` separators.
- *
- * These strings do not stay on the filesystem: the muxer derives the URIs it
- * writes into `master.m3u8` from the playlist path it was given. `join()` is
- * platform-specific, so on Windows the master came out carrying
- * `stream_720p_1280x720\playlist.m3u8` — a backslash is not a separator in a
- * URL, so a player resolves the whole thing as one filename, fetches the wrong
- * base, and every `#EXT-X-MAP` init 404s. The collection uploads perfectly and
- * is unplayable, on Windows only.
- *
- * FFmpeg accepts forward slashes on Windows (`C:/…`), so normalising costs
- * nothing and keeps the playlists spec-correct wherever they were produced.
- */
-export function hlsOutputPath(...parts: string[]): string {
-    return join(...parts).replace(/\\/g, '/');
-}
+// Lives with the binaries so the quick-trim runner, which this file imports,
+// can use it too. Re-exported because callers have imported it from here.
+export { hlsOutputPath };
 
 // Defined with the encoder tables it selects between. Re-exported because
 // callers have always imported it from here.
@@ -359,6 +345,12 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
     }
 
     async onModuleDestroy(): Promise<void> {
+        // Marked cancelled before anything is killed, as a user cancel is.
+        // Killing reaches only the processes alive now, so without the flag a
+        // quick trim's queued jobs — and any job between two ffmpeg runs —
+        // would start new ones on the way out; and the killed bridges would
+        // read as a failed quick cut, whose answer is a full re-encode.
+        this.quickTrimCancelled = true;
         if (this.quickTrimProcesses.size > 0) {
             this.logger.log(
                 `Shutting down: killing ${this.quickTrimProcesses.size} ` +
