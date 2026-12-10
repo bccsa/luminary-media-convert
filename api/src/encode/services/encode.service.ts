@@ -141,6 +141,10 @@ const SEGMENT_UPLOAD_SHARE = 95;
  * width, height and bitrate (the form mirrors them from the track the moment
  * copy is ticked), so flipping the flag yields a ladder that re-encodes to what
  * would have been copied rather than to some default.
+ *
+ * A copied audio group is re-encoded at VBR. A copy says `vbr: false` only
+ * because the two cannot both be ticked, and taken as CBR, a copied 96 kbps
+ * stereo track would fall under the CBR-below-100 rule and come out mono.
  */
 function reEncodedConfig(config: EncodeConfigDto): EncodeConfigDto {
     const copy = structuredClone(config);
@@ -148,6 +152,7 @@ function reEncodedConfig(config: EncodeConfigDto): EncodeConfigDto {
         rendition.copyStream = false;
     }
     for (const group of copy.audioGroups ?? []) {
+        if (group.copyStream) group.vbr = true;
         group.copyStream = false;
     }
     return copy;
