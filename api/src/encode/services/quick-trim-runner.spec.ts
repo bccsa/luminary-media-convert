@@ -650,6 +650,41 @@ describe('quick trim runner', () => {
             ).toHaveLength(1);
         });
 
+        it('accepts the head the planner chose when the probe reports a higher rate than the planner used', async () => {
+            const calls: JobCall[] = [];
+            // Interlaced PAL: the planner reads 25 fps (avg_frame_rate), the
+            // probe here reports 50 (r_frame_rate). The cut at 20.59 is 30 ms
+            // before the keyframe at 20.62: under a frame at 25 fps, so the
+            // head is copied, but more than a frame at 50.
+            const ranges = [{ inSec: 20.59, outSec: 40 }];
+            const plan = planQuickTrim({
+                streams: [
+                    {
+                        streamDir: VIDEO_DIR,
+                        kind: 'video',
+                        keyframes: grid(),
+                        frameInterval: 0.04,
+                    },
+                    { streamDir: AUDIO_DIR, kind: 'audio', keyframes: null },
+                ],
+                trimSegments: ranges,
+                segmentDuration: 6,
+            });
+            if (isQuickTrimRejection(plan)) throw new Error(plan.reason);
+            expect(plan.streams[0].parts[0].kind).toBe('copy');
+            ptsAnswers = [20.62];
+
+            await runQuickTrim(
+                deps({ runJob: fakeMuxer(calls) }),
+                options(outputDir, ranges),
+                plan
+            );
+
+            expect(
+                calls.filter((c) => c.label.startsWith(`${VIDEO_DIR} copy`))
+            ).toHaveLength(1);
+        });
+
         it('does not re-seek once the run was cancelled during the measurement', async () => {
             let cancelled = false;
             const labels: string[] = [];

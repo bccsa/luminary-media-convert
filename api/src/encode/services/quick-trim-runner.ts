@@ -1367,6 +1367,7 @@ async function runOneJob(
             segmentDuration: ctx.segmentDuration,
             tolerance: run.tolerance,
             keyframeStep: run.streamPlan.keyframeStep,
+            frameInterval: run.streamPlan.frameInterval,
             abandoned: ctx.abandoned,
         },
         onTime
@@ -1443,6 +1444,7 @@ async function runCopyPart(
         segmentDuration: number;
         tolerance: number;
         keyframeStep?: number;
+        frameInterval?: number;
         abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
@@ -1489,10 +1491,12 @@ async function runCopyPart(
 
     // On the planned start, or less than a frame after it: a head the planner
     // put on the keyframe that is the first frame after the cut (see
-    // StreamGrid.frameInterval). The tolerance is half a frame, so twice it is
-    // one frame, and the next keyframe is always at least that far away.
+    // StreamGrid.frameInterval). The frame is the planner's when it had one:
+    // the probe's r_frame_rate can be twice it (interlaced) and would reject
+    // a head the planner chose. The next keyframe is a GOP away either way.
+    const frame = Math.max(2 * ctx.tolerance, ctx.frameInterval ?? 0);
     const onStart = (at: number): boolean =>
-        at - job.start >= -ctx.tolerance && at - job.start < 2 * ctx.tolerance;
+        at - job.start >= -ctx.tolerance && at - job.start < frame;
 
     const landed = await measureFirstPts(ctx.streamDirPath, first, 'video');
     if (landed === null) {

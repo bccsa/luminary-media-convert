@@ -200,6 +200,12 @@ export interface QuickTrimStreamPlan {
      * "largest keyframe at or before target minus one GOP".
      */
     keyframeStep?: number;
+    /**
+     * The grid's `frameInterval`, when it had one. The runner accepts a copy
+     * that lands less than this after its cut, the same window the planner
+     * used to copy that head, so both sides agree on one frame rate.
+     */
+    frameInterval?: number;
 }
 
 export interface QuickTrimPlan {
@@ -497,6 +503,9 @@ export function planQuickTrim(
             streamDir: stream.streamDir,
             parts,
             ...(keyframeStep !== undefined ? { keyframeStep } : {}),
+            ...(stream.frameInterval !== undefined
+                ? { frameInterval: stream.frameInterval }
+                : {}),
         });
     }
 
