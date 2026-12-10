@@ -1069,6 +1069,41 @@ describe('quick trim runner', () => {
 
             expect(error).toBeInstanceOf(QuickTrimCancelledError);
         });
+
+        it('reports a bridge killed by a cancel as a cancel, not a failed bridge', async () => {
+            let cancelled = false;
+            const muxer = fakeMuxer([]);
+            ptsAnswers = [20.62];
+            const d = deps({
+                concurrency: 1,
+                isCancelled: () => cancelled,
+                runJob: async (args, onTime, label) => {
+                    if (label.startsWith(`${VIDEO_DIR} bridge`)) {
+                        cancelled = true;
+                        throw new Error(
+                            'FFmpeg exited with code null (signal: SIGTERM)'
+                        );
+                    }
+                    await muxer(args, onTime, label);
+                },
+            });
+
+            const error = await runQuickTrim(
+                d,
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
+
+            // A failed bridge would hand the session to a full re-encode; a
+            // killed one must not.
+            expect(error).toBeInstanceOf(QuickTrimCancelledError);
+            const warnings = vi
+                .mocked(d.logger.warn)
+                .mock.calls.map((call) => String(call[0]));
+            expect(warnings.some((w) => /bridge \d+ failed/.test(w))).toBe(
+                false
+            );
+        });
     });
 
     describe('the job pool', () => {
@@ -1195,22 +1230,34 @@ describe('quick trim runner', () => {
         it('releases the session when a bridge fails', async () => {
             const muxer = fakeMuxer([]);
             ptsAnswers = [20.62];
+            const d = deps({
+                runJob: async (args, onTime, label) => {
+                    if (label.startsWith(`${VIDEO_DIR} bridge`)) {
+                        throw new Error('encoder refused to open');
+                    }
+                    await muxer(args, onTime, label);
+                },
+            });
 
-            await expect(
-                runQuickTrim(
-                    deps({
-                        runJob: async (args, onTime, label) => {
-                            if (label.startsWith(`${VIDEO_DIR} bridge`)) {
-                                throw new Error('encoder refused to open');
-                            }
-                            await muxer(args, onTime, label);
-                        },
-                    }),
-                    options(outputDir),
-                    makePlan()
-                )
-            ).rejects.toThrow('encoder refused to open');
+            const error = await runQuickTrim(
+                d,
+                options(outputDir),
+                makePlan()
+            ).catch((e) => e);
 
+            // A failed bridge is a failed quick cut, which the caller answers
+            // with a full re-encode. The reason it shows is one line; what
+            // ffmpeg said goes to the log.
+            expect(error).toBeInstanceOf(QuickTrimRunError);
+            expect((error as Error).message).toMatch(
+                /^stream_v bridge \d+ could not be encoded on cpu$/
+            );
+            const warnings = vi
+                .mocked(d.logger.warn)
+                .mock.calls.map((call) => String(call[0]));
+            expect(
+                warnings.some((w) => w.includes('encoder refused to open'))
+            ).toBe(true);
             // A leaked permit is permanent for the process — enough of them
             // and every later encode deadlocks.
             expect(heldEncoderSessions()).toBe(0);

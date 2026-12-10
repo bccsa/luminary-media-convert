@@ -1403,33 +1403,31 @@ async function runBridgePart(
         useGpu,
     });
 
+    // A failed bridge ends the quick cut and hands the session to the full
+    // re-encode, which is always available: a bridge is the one job here that
+    // opens an encoder, and an encoder can refuse what a stream copy never
+    // asks of it — the source's own pixel format and profile, at full size, or
+    // a session another application is holding.
+    //
+    // Not retried on the CPU, for the reasons the preview dropped its own
+    // retry. The FFmpeg we ship has no software H.264 encoder, so a libx264
+    // retry could only fail on a missing encoder and report that instead of
+    // the hardware error. And it fired on bridges this run had killed itself:
+    // when another job fails, killRunningJobs ends the bridges still running,
+    // and each came back as a "failure on nvidia" relaunched on the CPU.
     try {
         await deps.runJob(args, onTime, label);
     } catch (err) {
-        // A bridge killed because the run had already failed or been
-        // cancelled did not fail here, and must not be relaunched.
-        if (!useGpu || ctx.abandoned()) throw err;
-        // Same fallback the preview takes: a hardware encoder can refuse for
-        // reasons that have nothing to do with this input (session limits), and
-        // a bridge is short enough that the CPU path costs nothing to try.
-        deps.logger.warn(
-            `${label} failed on ${deps.accelMode}, retrying on CPU: ` +
-                `${(err as Error).message}`
-        );
-        await deletePartOutput(ctx.streamDirPath, part);
-        await deps.runJob(
-            buildBridgeArgs({
-                inputPath: ctx.inputPath,
-                streamDirPath: ctx.streamDirPath,
-                sourceTrackIndex: target.sourceTrackIndex,
-                part,
-                rendition: target.rendition,
-                params: ctx.params,
-                accelMode: 'cpu',
-                useGpu: false,
-            }),
-            onTime,
-            label
+        // Killed because the run had already failed or been cancelled: that
+        // outcome is settled, and this is not a second one.
+        if (ctx.abandoned()) throw err;
+        // The whole of ffmpeg's report in the log; the error carries one line,
+        // because it becomes the session's fallback note.
+        deps.logger.warn(`${label} failed: ${(err as Error).message}`);
+        throw new QuickTrimRunError(
+            `${label} could not be encoded on ${useGpu ? deps.accelMode : 'cpu'}`,
+            target.streamDir,
+            part.partIndex
         );
     }
 }
