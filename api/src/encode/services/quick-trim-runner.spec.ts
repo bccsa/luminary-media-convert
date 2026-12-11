@@ -521,6 +521,44 @@ describe('quick trim runner', () => {
             ]);
         });
 
+        it('holds the first keyframe over a bridge that starts before it', () => {
+            const bridgeAt = (start: number, end: number): string => {
+                const args = buildBridgeArgs({
+                    inputPath: SOURCE,
+                    streamDirPath: '/out/stream_v',
+                    sourceTrackIndex: 0,
+                    part: {
+                        kind: 'bridge',
+                        partIndex: 0,
+                        rangeIndex: 0,
+                        startNumber: 0,
+                        start,
+                        end,
+                        ownInit: true,
+                        firstFrame: 1.131,
+                    },
+                    rendition: RENDITION,
+                    params: null,
+                    accelMode: 'cpu',
+                    useGpu: false,
+                });
+                return args[args.indexOf('-vf') + 1];
+            };
+
+            // Ends on the keyframe: its picture alone, cloned back to 0.
+            expect(bridgeAt(0, 1.131)).toBe(
+                'trim=start=1.131:end_frame=1,setpts=PTS-STARTPTS,' +
+                    'tpad=start_mode=clone:start_duration=1.131,' +
+                    'setpts=PTS+0/TB'
+            );
+            // Runs past it: the decoded frames follow the clones.
+            expect(bridgeAt(0.3, 1.5)).toBe(
+                'trim=start=1.131:end=1.5,setpts=PTS-STARTPTS,' +
+                    'tpad=start_mode=clone:start_duration=0.831,' +
+                    'setpts=PTS+0.3/TB'
+            );
+        });
+
         it('decodes hardware bridges without a hardware output format', () => {
             const args = buildBridgeArgs({
                 inputPath: SOURCE,

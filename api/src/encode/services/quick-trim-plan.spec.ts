@@ -533,6 +533,48 @@ describe('planQuickTrim', () => {
         });
     });
 
+    describe('a recording that starts mid-GOP', () => {
+        // First keyframe 1.131 s in, as in a live recording: nothing before
+        // it decodes.
+        const midGop = (): StreamGrid => videoStream('stream_v0', 1.131);
+
+        it('marks a head bridge before the first keyframe with that keyframe', () => {
+            const result = plan(
+                [midGop(), audioStream],
+                [{ inSec: 0, outSec: 7.5 }]
+            );
+
+            expect(result.streams[0].parts[0]).toMatchObject({
+                kind: 'bridge',
+                start: 0,
+                end: 1.131,
+                firstFrame: 1.131,
+            });
+            // Audio keeps its own start: the timeline does not move.
+            expect(result.streams[1].parts[0]).toMatchObject({
+                kind: 'copy',
+                start: 0,
+                end: 1.131,
+            });
+        });
+
+        it('marks every bridge of a range shorter than a GOP that is still before it', () => {
+            const result = plan([midGop()], [{ inSec: 0, outSec: 0.9 }]);
+
+            expect(result.streams[0].parts.map((p) => p.firstFrame)).toEqual([
+                1.131, 1.131, 1.131,
+            ]);
+        });
+
+        it('leaves bridges after the first keyframe alone', () => {
+            const result = plan([midGop()], [{ inSec: 3.5, outSec: 7.5 }]);
+
+            expect(result.streams[0].parts.some((p) => 'firstFrame' in p)).toBe(
+                false
+            );
+        });
+    });
+
     describe('rejections', () => {
         it('rejects a kept range too short to bridge, naming the stream', () => {
             const result = rejection(referenceStreams(), [
