@@ -498,6 +498,28 @@ export interface BridgeArgsInput {
     useGpu: boolean;
 }
 
+/**
+ * The bridge's frames. Before the stream's first keyframe (see
+ * `QuickTrimPart.firstFrame`) the decoder has nothing to give, so the
+ * keyframe's picture is cloned back to the part's start. `tpad` restarts the
+ * clock, so the frames are put back at the part's start for `-to`, which is
+ * absolute under `-copyts`, to end the part where it was planned.
+ */
+function bridgeFilter(part: QuickTrimPart): string {
+    const first = part.firstFrame;
+    if (first === undefined || first - part.start <= EPSILON_SECONDS)
+        return `trim=start=${part.start}:end=${part.end}`;
+    // A part that ends on or before the keyframe only needs its picture.
+    const end =
+        part.end > first + EPSILON_SECONDS ? `end=${part.end}` : 'end_frame=1';
+    const lead = Math.round((first - part.start) * 1e6) / 1e6;
+    return (
+        `trim=start=${first}:${end},setpts=PTS-STARTPTS,` +
+        `tpad=start_mode=clone:start_duration=${lead},` +
+        `setpts=PTS+${part.start}/TB`
+    );
+}
+
 export function buildBridgeArgs(input: BridgeArgsInput): string[] {
     const { part, accelMode, useGpu } = input;
     const args: string[] = [];
@@ -525,7 +547,7 @@ export function buildBridgeArgs(input: BridgeArgsInput): string[] {
         // Frame-exact, unlike an input seek: the filter cuts in the same clock
         // `-copyts` keeps the packets in.
         '-vf',
-        `trim=start=${part.start}:end=${part.end}`,
+        bridgeFilter(part),
         // The filter only DISCARDS frames past the end — without a stop the
         // decode runs to end-of-file and a head bridge pays for the whole
         // remaining track. `-to` is absolute under -copyts and ends the run
