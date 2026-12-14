@@ -44,6 +44,7 @@ import type {
 } from '../dto/encode-config.dto.js';
 import dotenv from 'dotenv';
 import { ffmpegBin, ffprobeBin, hlsOutputPath } from './ffbin.js';
+import { audioCopyBitstreamArgs, probeAudioCodecs } from './audio-copy.js';
 import { checkFfmpeg } from './ffmpeg-availability.js';
 import { ALIGNMENT_TOLERANCE_SECONDS } from './copy-mode-eligibility.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
@@ -1149,6 +1150,8 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
             args.push('-filter_complex', audioParts.join(';'));
         }
 
+        // Probed by the first copied group, for its bitstream filter.
+        let audioCodecs: string[] | undefined;
         for (const group of audioGroups) {
             args.push(
                 '-map',
@@ -1157,7 +1160,16 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
                     : `${resume ? 1 : 0}:a:${group.sourceTrackIndex}`
             );
             if (group.copyStream) {
-                args.push(`-c:a:${audioOutputIndex}`, 'copy');
+                args.push(
+                    `-c:a:${audioOutputIndex}`,
+                    'copy',
+                    ...audioCopyBitstreamArgs(
+                        (audioCodecs ??= await probeAudioCodecs(inputPath))[
+                            group.sourceTrackIndex
+                        ],
+                        audioOutputIndex
+                    )
+                );
             } else {
                 args.push(...aacArgs(audioOutputIndex));
                 if (group.vbr) {
@@ -1324,13 +1336,24 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
             args.push('-filter_complex', audioParts.join(';'));
         }
 
+        // A copied group's bitstream filter depends on its codec.
+        const audioCodecs = audioGroups.some((g) => g.copyStream)
+            ? await probeAudioCodecs(inputPath)
+            : [];
         audioGroups.forEach((group, i) => {
             args.push(
                 '-map',
                 trimming ? `[aout${i}]` : `0:a:${group.sourceTrackIndex}`
             );
             if (group.copyStream) {
-                args.push(`-c:a:${i}`, 'copy');
+                args.push(
+                    `-c:a:${i}`,
+                    'copy',
+                    ...audioCopyBitstreamArgs(
+                        audioCodecs[group.sourceTrackIndex],
+                        i
+                    )
+                );
             } else {
                 args.push(...aacArgs(i));
                 if (group.vbr) {
