@@ -365,6 +365,8 @@ describe('quick trim runner', () => {
                     segmentDuration: 6,
                 })
             ).toEqual([
+                '-seek_timestamp',
+                '1',
                 '-ss',
                 '20.62',
                 '-i',
@@ -413,7 +415,9 @@ describe('quick trim runner', () => {
                 seekStart: part.start,
                 segmentDuration: 6,
             });
-            expect(args.slice(0, 16)).toEqual([
+            expect(args.slice(0, 18)).toEqual([
+                '-seek_timestamp',
+                '1',
                 '-ss',
                 '18.62',
                 '-i',
@@ -435,6 +439,27 @@ describe('quick trim runner', () => {
             expect(args[args.indexOf('-output_ts_offset') + 1]).toBe('20.62');
             expect(args[args.indexOf('-start_number') + 1]).toBe('100000');
             expect(args[args.length - 1]).toBe('/out/stream_a/part_1.m3u8');
+        });
+
+        it('passes copied AAC through aac_adtstoasc, and nothing else', () => {
+            const argsFor = (audioCodec?: string) =>
+                buildCopyPartArgs({
+                    inputPath: SOURCE,
+                    streamDirPath: '/out/stream_a',
+                    kind: 'audio',
+                    sourceTrackIndex: 0,
+                    part,
+                    seekStart: part.start,
+                    segmentDuration: 6,
+                    audioCodec,
+                });
+
+            // ADTS-framed AAC from a TS source is refused by the fMP4 muxer
+            // without it.
+            const aac = argsFor('aac');
+            expect(aac[aac.indexOf('-bsf:a') + 1]).toBe('aac_adtstoasc');
+            expect(argsFor('ac3')).not.toContain('-bsf:a');
+            expect(argsFor(undefined)).not.toContain('-bsf:a');
         });
 
         it('reads an audio part near the start without an input seek', () => {
@@ -478,6 +503,8 @@ describe('quick trim runner', () => {
                 useGpu: false,
             });
             expect(args).toEqual([
+                '-seek_timestamp',
+                '1',
                 '-ss',
                 '18',
                 '-copyts',
@@ -584,11 +611,13 @@ describe('quick trim runner', () => {
 
             // Read from the keyframe, with the undecodable frames a seek may
             // still hand over tolerated by the hardware decoder.
-            expect(argsAt(0, 1.131).slice(0, 6)).toEqual([
+            expect(argsAt(0, 1.131).slice(0, 8)).toEqual([
                 '-max_error_rate',
                 '1',
                 '-hwaccel',
                 'cuda',
+                '-seek_timestamp',
+                '1',
                 '-ss',
                 '1.131',
             ]);
@@ -654,9 +683,17 @@ describe('quick trim runner', () => {
             // First attempt aims one keyframe interval past the intended
             // start (the measured landing rule: largest keyframe at or
             // before target minus one GOP).
-            expect(parseFloat(copyCalls[0].args[1])).toBeCloseTo(21.621, 3);
+            expect(
+                parseFloat(
+                    copyCalls[0].args[copyCalls[0].args.indexOf('-ss') + 1]
+                )
+            ).toBeCloseTo(21.621, 3);
             // Retry re-aims by the observed hop: 20.62 + (21.621 - 19.62)
-            expect(parseFloat(copyCalls[1].args[1])).toBeCloseTo(22.621, 3);
+            expect(
+                parseFloat(
+                    copyCalls[1].args[copyCalls[1].args.indexOf('-ss') + 1]
+                )
+            ).toBeCloseTo(22.621, 3);
 
             // The retry's shorter seek means three segments where the first
             // attempt wrote four — so four left behind would show here.

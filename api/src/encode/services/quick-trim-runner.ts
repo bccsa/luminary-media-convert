@@ -73,6 +73,7 @@ import type {
     VideoRenditionDto,
 } from '../dto/encode-config.dto.js';
 import { ffprobeBin, hlsOutputPath } from './ffbin.js';
+import { audioCopyBitstreamArgs, probeAudioCodecs } from './audio-copy.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
 import {
     neutralizeEditList,
@@ -385,9 +386,14 @@ const PROGRESS_ARGS = ['-progress', 'pipe:2', '-stats_period', '1'];
  * (MKV) goes to the first video keyframe even for 0, which drops every audio
  * packet before it: a recording that starts mid-GOP lost its first second of
  * sound that way. Reading from the start needs no seek.
+ *
+ * `-seek_timestamp` makes the time absolute. Without it ffmpeg adds the file's
+ * start time, which every time here already includes: on an MPEG-TS recording
+ * that starts 1.5 s in, a bridge's pre-roll seek landed past its GOP's
+ * keyframe and the bridge decoded nothing.
  */
 function inputSeek(seconds: number): string[] {
-    return seconds > 0 ? ['-ss', String(seconds)] : [];
+    return seconds > 0 ? ['-seek_timestamp', '1', '-ss', String(seconds)] : [];
 }
 
 export interface CopyPartArgsInput {
@@ -405,6 +411,8 @@ export interface CopyPartArgsInput {
     /** Where the demuxer is asked to seek — the retry moves this, not the part. */
     seekStart: number;
     segmentDuration: number;
+    /** The source track's codec, for an audio copy (see audio-copy.ts). */
+    audioCodec?: string;
 }
 
 export function buildCopyPartArgs(input: CopyPartArgsInput): string[] {
@@ -425,6 +433,7 @@ export function buildCopyPartArgs(input: CopyPartArgsInput): string[] {
             `0:a:${sourceTrackIndex}`,
             '-c:a',
             'copy',
+            ...audioCopyBitstreamArgs(input.audioCodec),
             '-copyts',
             '-ss',
             String(part.start),
@@ -1098,6 +1107,8 @@ interface StreamRun {
     target: QuickTrimStreamTarget;
     streamDirPath: string;
     params: SourceVideoParams | null;
+    /** The source track's codec, for an audio stream. */
+    audioCodec?: string;
     /** Seek tolerance for this stream's copy measurements, seconds. */
     tolerance: number;
     jobs: QuickTrimJob[];
@@ -1176,6 +1187,8 @@ export async function runQuickTrim(
     };
 
     const runs: StreamRun[] = [];
+    // Probed once, by the first audio stream that needs it.
+    let audioCodecs: string[] | undefined;
     for (const streamPlan of plan.streams) {
         const target = deps.targets.find(
             (t) => t.streamDir === streamPlan.streamDir
@@ -1196,12 +1209,19 @@ export async function runQuickTrim(
             target.kind === 'video'
                 ? await probeVideoParams(inputPath, target.sourceTrackIndex)
                 : null;
+        const audioCodec =
+            target.kind === 'audio'
+                ? (audioCodecs ??= await probeAudioCodecs(inputPath))[
+                      target.sourceTrackIndex
+                  ]
+                : undefined;
         const jobs = buildQuickTrimJobs(streamPlan.parts, segmentDuration);
         runs.push({
             streamPlan,
             target,
             streamDirPath,
             params,
+            audioCodec,
             // Half a frame: a copy job starts on a keyframe, so anything closer
             // than that is the same frame reported through a rational timebase.
             tolerance: 0.5 / (params?.frameRate ?? FALLBACK_FRAME_RATE),
@@ -1412,6 +1432,7 @@ async function runOneJob(
             tolerance: run.tolerance,
             keyframeStep: run.streamPlan.keyframeStep,
             frameInterval: run.streamPlan.frameInterval,
+            audioCodec: run.audioCodec,
             abandoned: ctx.abandoned,
         },
         onTime
@@ -1489,6 +1510,7 @@ async function runCopyPart(
         tolerance: number;
         keyframeStep?: number;
         frameInterval?: number;
+        audioCodec?: string;
         abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
@@ -1508,6 +1530,7 @@ async function runCopyPart(
                 end: job.end,
                 seekStart,
                 segmentDuration: ctx.segmentDuration,
+                audioCodec: ctx.audioCodec,
             }),
             onTime,
             label

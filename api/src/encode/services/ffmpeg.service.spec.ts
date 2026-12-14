@@ -4952,6 +4952,88 @@ describe('FfmpegService', () => {
         });
     });
 
+    describe('audio copy from a source whose AAC is ADTS-framed', () => {
+        /** The probe answers with these audio codecs, track by track. */
+        const codecs = (names: string[]) =>
+            mockExecFile.mockImplementation((...args: any[]) => {
+                const cb = args[args.length - 1];
+                const argv: string[] = Array.isArray(args[1]) ? args[1] : [];
+                const stdout = argv.includes('stream=codec_name')
+                    ? names.join('\n') + '\n'
+                    : '';
+                if (typeof cb === 'function') cb(null, { stdout, stderr: '' });
+            });
+
+        const group = (sourceTrackIndex: number) => ({
+            id: `a${sourceTrackIndex}`,
+            audioBitrateKbps: 128,
+            channels: 2,
+            audioCodec: 'aac' as const,
+            sourceTrackIndex,
+            copyStream: true,
+        });
+
+        it('adds aac_adtstoasc to a copied AAC track, and only to that one', async () => {
+            codecs(['ac3', 'aac']);
+
+            const args: string[] = await (service as any).buildVideoArgs({
+                inputPath: '/tmp/recording.ts',
+                outputDir: '/tmp/output',
+                encodeConfig: {
+                    type: 'video',
+                    segmentDuration: 6,
+                    videoRenditions: [
+                        {
+                            width: 1280,
+                            height: 720,
+                            videoBitrateKbps: 2500,
+                            copyStream: false,
+                            audioGroupId: 'a0',
+                            label: '720p',
+                        },
+                    ],
+                    audioGroups: [group(0), group(1)],
+                },
+            });
+
+            // AC-3 would be refused by the filter, so it gets none.
+            expect(args).not.toContain('-bsf:a:0');
+            expect(args[args.indexOf('-bsf:a:1') + 1]).toBe('aac_adtstoasc');
+        });
+
+        it('adds it in an audio-only encode too', async () => {
+            codecs(['aac']);
+
+            const args: string[] = await (service as any).buildAudioArgs({
+                inputPath: '/tmp/recording.ts',
+                outputDir: '/tmp/output',
+                encodeConfig: {
+                    type: 'audio',
+                    segmentDuration: 6,
+                    audioGroups: [group(0)],
+                },
+            });
+
+            expect(args[args.indexOf('-bsf:a:0') + 1]).toBe('aac_adtstoasc');
+        });
+
+        it('adds nothing when the codec cannot be probed', async () => {
+            codecs([]);
+
+            const args: string[] = await (service as any).buildAudioArgs({
+                inputPath: '/tmp/recording.ts',
+                outputDir: '/tmp/output',
+                encodeConfig: {
+                    type: 'audio',
+                    segmentDuration: 6,
+                    audioGroups: [group(0)],
+                },
+            });
+
+            expect(args.some((a) => a.startsWith('-bsf'))).toBe(false);
+        });
+    });
+
     describe('buildAudioArgs VBR in audio-only mode', () => {
         const buildAudioArgs = async (opts: any): Promise<string[]> => {
             return (service as any).buildAudioArgs(opts);
