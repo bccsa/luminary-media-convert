@@ -181,6 +181,12 @@ export interface EncodeResult {
 const AAC_FRAME_SAMPLES = 1024;
 
 /**
+ * Packets read to find a stream's first keyframe: ten seconds at 60 fps, more
+ * than any GOP a recording uses, and still a quick read.
+ */
+const FIRST_KEYFRAME_PROBE_PACKETS = 600;
+
+/**
  * Where a continued audio-only encode starts reading, in seconds of output, so
  * that its second segment is sample for sample segment K of the failed run.
  *
@@ -598,10 +604,12 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
             // stream lists 0.000000, 1.62, 2.62, …). A phantom keyframe at 0
             // would let the planner aim a copy part at a time the seek can
             // never land on, and every trim touching the head would fall back
-            // to precise mode. The stream's first packet IS its first
-            // keyframe, so ask ffprobe for it and trust that instead.
+            // to precise mode. So ask ffprobe for the first keyframe and trust
+            // that instead. Not the first packet: a recording that starts
+            // mid-GOP opens on frames that cannot be decoded, and its first
+            // keyframe comes later.
             if (grid.length > 0) {
-                const firstPts = await this.probeFirstPacketPts(
+                const firstPts = await this.probeFirstKeyframePts(
                     inputPath,
                     `v:${videoTrackIndex}`
                 );
@@ -613,8 +621,11 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    /** First packet presentation time of a stream, or null when unreadable. */
-    private async probeFirstPacketPts(
+    /**
+     * Presentation time of a stream's first keyframe, or null when none shows
+     * up in its first packets or the probe fails.
+     */
+    private async probeFirstKeyframePts(
         inputPath: string,
         streamSpecifier: string
     ): Promise<number | null> {
@@ -627,17 +638,23 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
                     '-select_streams',
                     streamSpecifier,
                     '-show_entries',
-                    'packet=pts_time',
+                    'packet=pts_time,flags',
                     '-of',
                     'csv=p=0',
+                    // Enough packets for a long GOP at a high frame rate.
                     '-read_intervals',
-                    '%+#1',
+                    `%+#${FIRST_KEYFRAME_PROBE_PACKETS}`,
                     inputPath,
                 ],
-                { timeout: 30_000 }
+                { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }
             );
-            const value = parseFloat(stdout.trim().split(',')[0]);
-            return Number.isFinite(value) ? value : null;
+            for (const line of String(stdout).trim().split('\n')) {
+                const [pts, flags] = line.split(',');
+                if (!flags?.startsWith('K')) continue;
+                const value = parseFloat(pts);
+                if (Number.isFinite(value)) return value;
+            }
+            return null;
         } catch {
             return null;
         }
