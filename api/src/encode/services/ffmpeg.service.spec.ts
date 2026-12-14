@@ -4513,6 +4513,44 @@ describe('FfmpegService', () => {
         });
     });
 
+    describe('probeFirstKeyframePts (private, tested via reflection)', () => {
+        const answer = (stdout: string) =>
+            mockExecFile.mockImplementation((...args: any[]) => {
+                const cb = args[args.length - 1];
+                if (typeof cb === 'function') cb(null, { stdout, stderr: '' });
+            });
+
+        it('skips the frames before the first keyframe of a recording that starts mid-GOP', async () => {
+            answer('0.003000,___\n0.043000,___\n1.131000,K__\n1.171000,___\n');
+
+            const result = await (service as any).probeFirstKeyframePts(
+                '/rec.mkv',
+                'v:0'
+            );
+            expect(result).toBe(1.131);
+        });
+
+        it('returns the first packet when it is a keyframe', async () => {
+            answer('0.062000,K__\n0.102000,___\n');
+
+            const result = await (service as any).probeFirstKeyframePts(
+                '/test.mp4',
+                'v:0'
+            );
+            expect(result).toBe(0.062);
+        });
+
+        it('returns null when no keyframe shows up', async () => {
+            answer('0.003000,___\n0.043000,___\n');
+
+            const result = await (service as any).probeFirstKeyframePts(
+                '/rec.mkv',
+                'v:0'
+            );
+            expect(result).toBeNull();
+        });
+    });
+
     describe('onModuleDestroy force kill', () => {
         it('should send SIGKILL after 5s if process does not exit after SIGTERM', async () => {
             vi.useFakeTimers();

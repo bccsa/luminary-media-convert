@@ -437,6 +437,23 @@ describe('quick trim runner', () => {
             expect(args[args.length - 1]).toBe('/out/stream_a/part_1.m3u8');
         });
 
+        it('reads an audio part near the start without an input seek', () => {
+            // An MKV seek to 0 lands on the first video keyframe and drops the
+            // sound before it, so the start is read, not sought.
+            const args = buildCopyPartArgs({
+                inputPath: SOURCE,
+                streamDirPath: '/out/stream_a',
+                kind: 'audio',
+                sourceTrackIndex: 0,
+                part: { ...part, partIndex: 0, start: 0, end: 1.131 },
+                seekStart: 0,
+                segmentDuration: 6,
+            });
+            expect(args.slice(0, 2)).toEqual(['-i', SOURCE]);
+            // The exact cut stays on the output side.
+            expect(args[args.indexOf('-copyts') + 1]).toBe('-ss');
+        });
+
         it('bridges with a pre-roll seek and a trim filter on the CPU', () => {
             const bridge: QuickTrimPart = {
                 kind: 'bridge',
@@ -544,6 +561,37 @@ describe('quick trim runner', () => {
                 });
                 return args[args.indexOf('-vf') + 1];
             };
+            const argsAt = (start: number, end: number): string[] =>
+                buildBridgeArgs({
+                    inputPath: SOURCE,
+                    streamDirPath: '/out/stream_v',
+                    sourceTrackIndex: 0,
+                    part: {
+                        kind: 'bridge',
+                        partIndex: 0,
+                        rangeIndex: 0,
+                        startNumber: 0,
+                        start,
+                        end,
+                        ownInit: true,
+                        firstFrame: 1.131,
+                    },
+                    rendition: RENDITION,
+                    params: null,
+                    accelMode: 'nvidia',
+                    useGpu: true,
+                });
+
+            // Read from the keyframe, with the undecodable frames a seek may
+            // still hand over tolerated by the hardware decoder.
+            expect(argsAt(0, 1.131).slice(0, 6)).toEqual([
+                '-max_error_rate',
+                '1',
+                '-hwaccel',
+                'cuda',
+                '-ss',
+                '1.131',
+            ]);
 
             // Ends on the keyframe: its picture alone, cloned back to 0.
             expect(bridgeAt(0, 1.131)).toBe(

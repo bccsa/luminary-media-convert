@@ -380,6 +380,16 @@ function hlsOutputArgs(
 
 const PROGRESS_ARGS = ['-progress', 'pipe:2', '-stats_period', '1'];
 
+/**
+ * An input seek, or none at the very start. A demuxer seeking by its cues
+ * (MKV) goes to the first video keyframe even for 0, which drops every audio
+ * packet before it: a recording that starts mid-GOP lost its first second of
+ * sound that way. Reading from the start needs no seek.
+ */
+function inputSeek(seconds: number): string[] {
+    return seconds > 0 ? ['-ss', String(seconds)] : [];
+}
+
 export interface CopyPartArgsInput {
     inputPath: string;
     streamDirPath: string;
@@ -407,8 +417,7 @@ export function buildCopyPartArgs(input: CopyPartArgsInput): string[] {
         // grid. `-output_ts_offset` restores the source clock, which output
         // trimming would otherwise rebase to zero.
         return [
-            '-ss',
-            String(Math.max(0, part.start - AUDIO_PREROLL_SECONDS)),
+            ...inputSeek(part.start - AUDIO_PREROLL_SECONDS),
             '-i',
             input.inputPath,
             ...PROGRESS_ARGS,
@@ -430,8 +439,7 @@ export function buildCopyPartArgs(input: CopyPartArgsInput): string[] {
     // Video: an input seek, because a stream copy can only start on a keyframe
     // and only the demuxer can find one. Where it lands is measured afterwards.
     return [
-        '-ss',
-        String(seekStart),
+        ...inputSeek(seekStart),
         '-i',
         input.inputPath,
         ...PROGRESS_ARGS,
@@ -505,10 +513,17 @@ export interface BridgeArgsInput {
  * clock, so the frames are put back at the part's start for `-to`, which is
  * absolute under `-copyts`, to end the part where it was planned.
  */
-function bridgeFilter(part: QuickTrimPart): string {
+/** The first keyframe a bridge has to hold back to its start, if any. */
+function heldFirstFrame(part: QuickTrimPart): number | undefined {
     const first = part.firstFrame;
-    if (first === undefined || first - part.start <= EPSILON_SECONDS)
-        return `trim=start=${part.start}:end=${part.end}`;
+    return first !== undefined && first - part.start > EPSILON_SECONDS
+        ? first
+        : undefined;
+}
+
+function bridgeFilter(part: QuickTrimPart): string {
+    const first = heldFirstFrame(part);
+    if (first === undefined) return `trim=start=${part.start}:end=${part.end}`;
     // A part that ends on or before the keyframe only needs its picture.
     const end =
         part.end > first + EPSILON_SECONDS ? `end=${part.end}` : 'end_frame=1';
@@ -523,6 +538,14 @@ function bridgeFilter(part: QuickTrimPart): string {
 export function buildBridgeArgs(input: BridgeArgsInput): string[] {
     const { part, accelMode, useGpu } = input;
     const args: string[] = [];
+    const held = heldFirstFrame(part);
+
+    // A bridge that holds the first keyframe reads from that keyframe: the
+    // frames before it cannot be decoded. A demuxer that seeks short of it
+    // (MPEG-TS) still hands some over, and a hardware decoder counts each as
+    // an error; past ffmpeg's default two in three it stops the run, so here
+    // they are tolerated.
+    if (held !== undefined) args.push('-max_error_rate', '1');
 
     // Decoding onto the GPU is asked for without `-hwaccel_output_format`, so
     // the frames arrive in system memory: `trim` below is metadata-only and
@@ -536,8 +559,7 @@ export function buildBridgeArgs(input: BridgeArgsInput): string[] {
     else if (useGpu && accelMode === 'intel') args.push('-hwaccel', 'qsv');
 
     args.push(
-        '-ss',
-        String(Math.max(0, part.start - BRIDGE_PREROLL_SECONDS)),
+        ...inputSeek(held ?? part.start - BRIDGE_PREROLL_SECONDS),
         '-copyts',
         '-i',
         input.inputPath,
