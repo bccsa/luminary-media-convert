@@ -68,8 +68,10 @@
     .ecf-section-title { @apply mb-1 text-xs font-medium text-slate-500; }
 
     /* EncodeConfigForm — mode bar */
-    .ecf-modebar { @apply flex flex-wrap items-center gap-4; }
-    .ecf-mode-wrap { @apply inline-flex items-center gap-3; }
+    /* Right-aligned, so whatever wraps to a second row (Copy and VBR on a
+       narrower window) stays on the right; the mode cards hold the left. */
+    .ecf-modebar { @apply flex flex-wrap items-center justify-end gap-4; }
+    .ecf-mode-wrap { @apply mr-auto inline-flex items-center gap-3; }
     .ecf-mode-label {
         @apply text-[0.6875rem] font-semibold uppercase tracking-wider whitespace-nowrap select-none
             text-slate-500 dark:text-slate-400;
@@ -123,6 +125,9 @@
     }
     .ecf-seg-ctrl { @apply ml-auto inline-flex items-center gap-1.5; }
     .ecf-seg-lbl { @apply text-xs text-slate-400 dark:text-slate-500; }
+    /* Copy and VBR for every stream, beside Segment. */
+    .ecf-stream-modes { @apply inline-flex flex-wrap items-center gap-4; }
+    .ecf-stream-mode { @apply inline-flex items-center gap-1.5; }
 
     /* EncodeConfigForm — ladder mode switch (copy / re-encode) */
     .ecf-seg {

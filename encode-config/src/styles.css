@@ -73,9 +73,12 @@
 
 /* ── Mode bar ───────────────────────────────────────────────────── */
 
+/* Right-aligned, so whatever wraps to a second row (Copy and VBR on a narrower
+   window) stays on the right; the mode cards hold the left. */
 .ecf-modebar {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     flex-wrap: wrap;
     gap: 0.75rem;
 }
@@ -84,6 +87,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
+    margin-right: auto;
 }
 
 .ecf-mode-label {
@@ -219,6 +223,20 @@
 .ecf-seg-lbl {
     font-size: 0.75rem;
     color: #71717a;
+}
+
+/* Copy and VBR, for every stream at once, beside Segment. */
+.ecf-stream-modes {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.ecf-stream-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
 }
 
 /* ── Collapsible panels (Detected Media + ladder sections) ─────── */

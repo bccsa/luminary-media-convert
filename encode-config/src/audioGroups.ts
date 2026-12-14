@@ -181,6 +181,84 @@ export function buildSuggestedAudioGroups(
 }
 
 /**
+ * Whether a track's audio can be handed to the output as it is.
+ *
+ * AAC only. The API copies whatever it is given, but the HLS it writes says
+ * `mp4a.40.2` for every audio rendition, and a copied AC-3 or PCM track would
+ * be a stream the player was told is something else. No courtesy rule on the
+ * API side backs this up — it only steers what the Copy switch does.
+ */
+export function audioCopyable(track: AudioTrackInfo | undefined): boolean {
+    return track?.codec?.toLowerCase() === 'aac';
+}
+
+/**
+ * `group` copied from `track`: the source's own bitrate and channels, since
+ * that is what a copy carries — and what a quick cut that falls back to
+ * re-encoding will be asked for, as it is for a copied video rung.
+ */
+export function copiedAudioGroup(
+    group: AudioGroup,
+    track: AudioTrackInfo | undefined
+): AudioGroup {
+    // Only a layout the API accepts: it validates channels against 1, 2, 6
+    // and 8, and a copy never uses the number anyway. The group's own value
+    // can be the source's 3 or 5 too — the suggestion mirrors it — so stereo
+    // is the last resort.
+    const valid = (n: number | undefined) => [1, 2, 6, 8].includes(n ?? 0);
+    const channels = valid(track?.channels)
+        ? track!.channels
+        : valid(group.channels)
+          ? group.channels
+          : 2;
+    return {
+        ...group,
+        copyStream: true,
+        vbr: false,
+        audioBitrateKbps: track?.bitrateKbps || group.audioBitrateKbps,
+        channels,
+    };
+}
+
+/**
+ * Every group copied, when every track they name can be — otherwise null, and
+ * the caller re-encodes the audio rather than copy only some of it. Null rather
+ * than the groups as they came: a suggestion for a source with its own audio
+ * ladder arrives already copied, AC-3 and all.
+ *
+ * A tier that would then copy exactly the tracks an earlier tier copies is
+ * dropped: a source without its own audio ladder puts every track in every
+ * tier, and copied, those tiers are the same bytes uploaded again. Such tiers
+ * are always a trailing run (see `buildSuggestedAudioGroups`), so a caller
+ * that maps renditions to tiers by position lands on the last survivor. A
+ * source with its own audio ladder copies a different track per tier and keeps
+ * all of them.
+ */
+export function copyAudioGroups(
+    groups: readonly AudioGroup[],
+    audioTracks: readonly AudioTrackInfo[]
+): AudioGroup[] | null {
+    const trackOf = (g: AudioGroup) =>
+        audioTracks.find((t) => t.index === g.sourceTrackIndex);
+    if (!groups.every((g) => audioCopyable(trackOf(g)))) return null;
+
+    const copied = groups.map((g) => copiedAudioGroup(g, trackOf(g)));
+    const seen = new Set<string>();
+    const keep = new Set<string>();
+    for (const id of new Set(copied.map((g) => g.id))) {
+        const tracks = copied
+            .filter((g) => g.id === id)
+            .map((g) => g.sourceTrackIndex)
+            .sort((a, b) => a - b)
+            .join(',');
+        if (seen.has(tracks)) continue;
+        seen.add(tracks);
+        keep.add(id);
+    }
+    return copied.filter((g) => keep.has(g.id));
+}
+
+/**
  * Names a listener can actually pick between, one per track in the tier.
  *
  * A source-provided name wins when it is unique. What it cannot do is stand in

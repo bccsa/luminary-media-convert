@@ -14,13 +14,18 @@ import {
     computeLayoutKey,
     getStoredConfig,
     getStoredContentPreset,
+    getStoredStreamModes,
     saveContentPreset,
+    saveStreamModes,
 } from './layoutStorage';
 import { CONTENT_PRESETS, sourceCapKbps, suggestLadder } from './ladder';
 import { displayDimensionsOf, isRotated } from './aspect';
 import {
+    audioCopyable,
     audioLanguageOf,
     buildSuggestedAudioGroups,
+    copiedAudioGroup,
+    copyAudioGroups,
     getAudioTierForHeight,
     rankAudioTracks,
 } from './audioGroups';
@@ -231,6 +236,31 @@ const contentFactor = computed(() =>
 );
 
 const audioGroups = reactive<AudioGroup[]>([]);
+
+/**
+ * What the top-level switches were last set to, read once. Copy's is only
+ * consulted for a source that already carries its own ladder (see
+ * {@link defaultSuggestMode}); VBR's is what every re-encoded stream the form
+ * builds starts at, and defaults to VBR as every row always has.
+ */
+const storedStreamModes = getStoredStreamModes();
+let copyPreAbrPref = storedStreamModes.copyPreAbr;
+const vbrPref = ref(storedStreamModes.vbr ?? true);
+
+/**
+ * Set a group's VBR, as its own tick box does: a CBR group below 100 kbps is
+ * encoded mono, so it says so rather than claim channels it will not get.
+ */
+function setGroupVbr(g: AudioGroup, on: boolean): void {
+    g.vbr = on;
+    if (!on && g.audioBitrateKbps < 100) g.channels = 1;
+}
+
+/** Re-encoded rows made just now start at the VBR switch's setting. */
+function applyVbrPref(rows: VideoRendition[], groups: AudioGroup[]): void {
+    for (const r of rows) if (!r.copyStream) r.vbr = vbrPref.value;
+    for (const g of groups) if (!g.copyStream) setGroupVbr(g, vbrPref.value);
+}
 
 const editableVideoTracks = reactive<VideoTrackInfo[]>(
     props.probeResult.videoTracks.map((t) => ({ ...t }))
@@ -668,6 +698,10 @@ const copyLadderBlockedReason = computed<string | null>(() => {
  * taken for one picture publish a ladder that changes camera when it changes
  * quality. Re-encoded, the angle is made from one track, and the notice asks
  * the operator to check the grouping before choosing Copy themselves.
+ *
+ * And not Copy when the operator turned the Copy switch off the last time a
+ * source like this was loaded: copying is the default for such a source, and
+ * that choice is what the switch remembers.
  */
 function defaultSuggestMode(): SuggestMode {
     if (!anglesKnown.value && includedVideoTracks.value.length > 1)
@@ -675,7 +709,8 @@ function defaultSuggestMode(): SuggestMode {
     const carriesLadder = currentAngles.value.some((a) => a.included.length > 1);
     return carriesLadder &&
         copyLadderBlockedReason.value == null &&
-        angleDoubts.value.length === 0
+        angleDoubts.value.length === 0 &&
+        copyPreAbrPref !== false
         ? 'copy'
         : 'reencode';
 }
@@ -990,7 +1025,16 @@ function reanalyzeVideo(mode?: SuggestMode) {
         (a, b) => displayArea(b) - displayArea(a)
     );
 
-    const newGroups = suggestAudioGroups(suggest);
+    // A copied ladder copies its audio too, where the audio can be: every
+    // stream in one mode is what lets a trim take the quick path at all.
+    // Where it cannot (not AAC), the audio is re-encoded as a re-encoded
+    // ladder's is — from each language's best track, not the source's lower
+    // tiers. Before `tierIds`, so rungs only map to the tiers that survive.
+    const newGroups =
+        suggest === 'copy'
+            ? (copyAudioGroups(suggestAudioGroups('copy'), editableAudioTracks) ??
+              suggestAudioGroups('reencode'))
+            : suggestAudioGroups(suggest);
     const tierIds = [...new Set(newGroups.map((g) => g.id))];
     audioGroups.splice(0, audioGroups.length, ...newGroups);
 
@@ -1073,15 +1117,36 @@ function reanalyzeVideo(mode?: SuggestMode) {
     // rungs that no longer exist.
     ladderMin.value = null;
     lastGoodLadderMin = null;
+
+    applyVbrPref(videoRenditions, audioGroups);
 }
 
-function reanalyzeAudio() {
-    audioGroups.splice(
-        0,
-        audioGroups.length,
-        ...buildSuggestedAudioGroups(includedAudioTracks.value, 0)
-    );
+/** An audio-only suggestion, copied when `copy` asks and the audio can be. */
+function suggestAudioOnlyGroups(copy: boolean): AudioGroup[] {
+    const groups = buildSuggestedAudioGroups(includedAudioTracks.value, 0);
+    return (copy && copyAudioGroups(groups, editableAudioTracks)) || groups;
 }
+
+/**
+ * Make the audio-only suggestion again. Nothing infers `copy` from the groups
+ * on screen: at setup there are none, and every group of none is copied.
+ *
+ * The video rows behind Audio only are left pointing where they pointed: a
+ * copied suggestion has fewer tiers, but switching Copy back off brings them
+ * back, and only a return to Video with a tier still missing repairs a row —
+ * see the `encodingType` watcher.
+ */
+function reanalyzeAudio(copy = false) {
+    audioGroups.splice(0, audioGroups.length, ...suggestAudioOnlyGroups(copy));
+    applyVbrPref([], audioGroups);
+}
+
+watch(
+    () => encodingType.value,
+    (type) => {
+        if (type === 'video') repairAudioGroupRefs();
+    }
+);
 
 /** Angles can be chosen only for a video encode with more than one; one angle is Audio only's job. */
 const choosableVideo = computed(
@@ -1129,10 +1194,12 @@ function repairAudioGroupRefs() {
 function setTrackIncluded(kind: 'video' | 'audio', index: number, included: boolean) {
     if (!included && !canExclude(kind, index)) return;
     if (kind === 'audio') {
+        // Uncopied either way: a joining group takes the mode of the tier it
+        // joins (below), not the mode a fresh suggestion would have.
         const suggest = () =>
             encodingType.value === 'video'
                 ? suggestAudioGroups(currentSuggestMode())
-                : buildSuggestedAudioGroups(includedAudioTracks.value, 0);
+                : suggestAudioOnlyGroups(false);
         const sourcesOf = (groups: AudioGroup[]) =>
             new Set(groups.map((g) => g.sourceTrackIndex));
         const before = sourcesOf(suggest());
@@ -1157,7 +1224,67 @@ function setTrackIncluded(kind: 'video' | 'audio', index: number, included: bool
             for (const t of after)
                 if (!before.has(t) && !has.has(t)) joining.add(t);
         }
-        const incoming = suggested.filter((g) => joining.has(g.sourceTrackIndex));
+        // Only into tiers already on screen — a tier the ladder pruned, or a
+        // copied one collapsed away, plays with no rendition. A track whose
+        // suggested tiers are all off screen still goes in, once into every
+        // tier that is, at that tier's bitrate: ticked means in the encode.
+        // Not into a tier that already carries its language, though — there
+        // it is one more quality of a sound the tier has, not content of its
+        // own, and two entries of one language give a listener nothing to
+        // choose between.
+        const onScreen = new Set(audioGroups.map((g) => g.id));
+        const placed = suggested.filter(
+            (g) =>
+                joining.has(g.sourceTrackIndex) &&
+                (onScreen.size === 0 || onScreen.has(g.id))
+        );
+        for (const t of joining) {
+            if (onScreen.size === 0 || placed.some((g) => g.sourceTrackIndex === t))
+                continue;
+            const own = suggested.find((g) => g.sourceTrackIndex === t);
+            const track = editableAudioTracks.find((x) => x.index === t);
+            if (!own || !track) continue;
+            const language = audioLanguageOf(track);
+            for (const id of onScreen) {
+                const tierGroups = audioGroups.filter((x) => x.id === id);
+                const sameLanguage = tierGroups.some((x) => {
+                    const other = editableAudioTracks.find(
+                        (y) => y.index === x.sourceTrackIndex
+                    );
+                    return other != null && audioLanguageOf(other) === language;
+                });
+                if (sameLanguage) continue;
+                placed.push({
+                    ...own,
+                    id,
+                    audioBitrateKbps: tierGroups[0].audioBitrateKbps,
+                });
+            }
+        }
+        // In the mode the tier is in, so including a track never makes a
+        // copied ladder mixed. A track taking a tier over takes it over as the
+        // group it replaces was; any other joins as the tier's first group is.
+        // With no group on screen to follow, it joins in the mode the encode is
+        // in — a copied video ladder copies its audio.
+        const copyWithoutTier =
+            encodingType.value === 'video' && currentSuggestMode() === 'copy';
+        const incoming = placed.map((g) => {
+            const tier =
+                audioGroups.find(
+                    (x) => x.id === g.id && leaving.has(x.sourceTrackIndex)
+                ) ?? audioGroups.find((x) => x.id === g.id);
+            const track = editableAudioTracks.find(
+                (t) => t.index === g.sourceTrackIndex
+            );
+            const copy = tier ? !!tier.copyStream : copyWithoutTier;
+            if (copy && audioCopyable(track)) return copiedAudioGroup(g, track);
+            const joined = g.copyStream ? { ...g, copyStream: false } : { ...g };
+            setGroupVbr(
+                joined,
+                tier && !tier.copyStream ? !!tier.vbr : vbrPref.value
+            );
+            return joined;
+        });
         const kept: AudioGroup[] = [];
         for (const g of audioGroups) {
             if (!leaving.has(g.sourceTrackIndex)) {
@@ -1405,6 +1532,17 @@ function restore(config: EncodeConfig): void {
         );
         excludeAudioTracksGroupsDoNotNeed(config.audioGroups);
     }
+    // What the earlier encode re-encoded with is what rows made from here on
+    // are made with — for this session only, since nobody chose it just now.
+    const reencoded = [
+        ...(config.type === 'video' ? (config.videoRenditions ?? []) : []),
+        ...(config.audioGroups ?? []),
+    ].filter((s) => !s.copyStream);
+    if (
+        reencoded.length > 0 &&
+        reencoded.every((s) => !!s.vbr === !!reencoded[0].vbr)
+    )
+        vbrPref.value = !!reencoded[0].vbr;
     // A config that names the angles says all they had: a language or kind of
     // view it leaves out is one that encode did not have, not one to keep from
     // the labels saved for this layout.
@@ -1485,7 +1623,7 @@ function addVideoRendition() {
         // for a row that really is 480p — and the right one for a row that is
         // not, which a literal '480p' would have misnamed in S3.
         label: rung ? `${rung.height}p` : '480p',
-        vbr: true,
+        vbr: vbrPref.value,
     });
     ladderBaseKbps.push(base);
     // At the dial's current level, not the raw suggestion: with the max moved
@@ -1598,8 +1736,12 @@ function joinLadder(index: number): void {
     videoRenditions[index].videoBitrateKbps = priceRow(ladderBaseKbps[index]);
 }
 
-/** Row `index` has just stopped copying: re-derive its suggestion and join. */
+/**
+ * Row `index` has just stopped copying: re-derive its suggestion and join,
+ * re-encoded the way the VBR switch says.
+ */
 function rejoinLadder(index: number): void {
+    videoRenditions[index].vbr = vbrPref.value;
     ladderBaseKbps[index] = reencodeBaseKbps(videoRenditions[index]);
     joinLadder(index);
 }
@@ -1785,17 +1927,27 @@ function overCapKbps(rendition: VideoRendition): number | null {
         : null;
 }
 
+/**
+ * Added in the mode the Copy switch shows: a re-encoded group added to a
+ * wholly copied encode would make it mixed, which a trim cannot take.
+ */
 function addAudioGroup() {
     const id = `group_${Date.now()}`;
-    audioGroups.push({
+    const group: AudioGroup = {
         id,
         label: 'New Audio',
         audioBitrateKbps: 128,
         channels: 2,
         audioCodec: 'aac',
         sourceTrackIndex: 0,
-        vbr: true,
-    });
+        vbr: vbrPref.value,
+    };
+    const track = editableAudioTracks.find((t) => t.index === 0);
+    audioGroups.push(
+        shownCopy.value === true && audioCopyable(track)
+            ? copiedAudioGroup(group, track)
+            : group
+    );
 }
 
 function removeAudioGroup(index: number) {
@@ -1824,6 +1976,7 @@ function onAudioCopyToggle(g: AudioGroup) {
         g.vbr = false;
         return;
     }
+    setGroupVbr(g, vbrPref.value);
     if (!anglesKnown.value || !sourceCarriesLadder.value) return;
     const track = editableAudioTracks.find((t) => t.index === g.sourceTrackIndex);
     if (track) g.sourceTrackIndex = bestAudioTrackLike(track).index;
@@ -2097,6 +2250,130 @@ watch(
     { immediate: true }
 );
 
+/**
+ * What the Copy switch lights: On when every stream copies, Off when none
+ * does, neither for a mix. Read off the rows — the same streams a trim counts —
+ * so a row changed by hand shows here at once rather than leaving the switch
+ * claiming a mode the encode is no longer in.
+ */
+const shownCopy = computed<boolean | null>(() =>
+    trimCopyMode.value === 'quick'
+        ? true
+        : trimCopyMode.value === 'precise'
+          ? false
+          : null
+);
+
+/** The streams the VBR switch speaks for: every one that is re-encoded. */
+const reencodedStreams = computed(() =>
+    [
+        ...(encodingType.value === 'video' ? videoRenditions : []),
+        ...audioGroups,
+    ].filter((s) => !s.copyStream)
+);
+
+/**
+ * What the VBR switch lights, read off the re-encoded streams as Copy is.
+ * With every stream copied there are none to read, and it shows the setting
+ * the next re-encoded stream will get — which it can still be switched to.
+ */
+const shownVbr = computed<boolean | null>(() => {
+    const streams = reencodedStreams.value;
+    if (streams.length === 0) return vbrPref.value;
+    if (streams.every((s) => s.vbr === true)) return true;
+    if (streams.every((s) => !s.vbr)) return false;
+    return null;
+});
+
+/**
+ * Why Copy cannot be switched on, or null when it can. A video encode needs
+ * the source's ladder to be copyable; its audio is copied too where it is
+ * AAC and re-encoded otherwise. Audio only has nothing else to copy, so audio
+ * that is not AAC is a reason there.
+ */
+const copyOnBlockedReason = computed<string | null>(() => {
+    const other = includedAudioTracks.value.find((t) => !audioCopyable(t));
+    const audioReason = other
+        ? `audio track #${other.index} is ${(other.codec || 'of an unknown codec').toUpperCase()}, and only AAC audio can be copied.`
+        : null;
+    if (encodingType.value === 'audio')
+        return audioReason && `Unavailable: ${audioReason}`;
+    if (copyLadderBlockedReason.value) return copyLadderBlockedReason.value;
+    // The video already copies and the audio cannot: On has nothing left to do.
+    if (shownLadderMode.value === 'copy' && audioReason)
+        return `The video is already copied; the audio stays re-encoded — ${audioReason}`;
+    return null;
+});
+
+/** Copy On on a video encode whose audio has to stay re-encoded. */
+const copyKeepsAudioReencoded = computed(
+    () =>
+        encodingType.value === 'video' &&
+        includedAudioTracks.value.some((t) => !audioCopyable(t))
+);
+
+/**
+ * Copy or re-encode every audio group where it stands, tiers and all, for an
+ * encode whose video is already in that mode. Rebuilding would throw away the
+ * ladder's edits over audio the operator only ticked by hand. Un-copied, a
+ * group is made as its own tick box makes it ({@link onAudioCopyToggle}).
+ */
+function setAudioCopyInPlace(on: boolean): void {
+    if (on) {
+        const copied = copyAudioGroups(audioGroups, editableAudioTracks);
+        if (!copied) return;
+        audioGroups.splice(0, audioGroups.length, ...copied);
+        repairAudioGroupRefs();
+        return;
+    }
+    for (const g of audioGroups) {
+        if (!g.copyStream) continue;
+        g.copyStream = false;
+        onAudioCopyToggle(g);
+    }
+}
+
+/**
+ * The operator flipped Copy. A video encode is rebuilt in that mode — copying
+ * means copying the source's own ladder, not ticking Copy on rungs re-encoded
+ * from one track — and its audio with it. Remembered only for a source known
+ * to carry its own ladder, the one kind of file where copying is a choice;
+ * anywhere else it is a one-off.
+ */
+function setCopy(on: boolean): void {
+    if (shownCopy.value === on) return;
+    if (on && copyOnBlockedReason.value != null) return;
+    if (encodingType.value === 'audio') {
+        reanalyzeAudio(on);
+        return;
+    }
+    if (
+        anglesKnown.value &&
+        sourceCarriesLadder.value &&
+        angleDoubts.value.length === 0
+    ) {
+        copyPreAbrPref = on;
+        saveStreamModes({ copyPreAbr: on });
+    }
+    // Only the audio disagrees: bring it into line where it stands.
+    if (shownLadderMode.value === (on ? 'copy' : 'reencode')) {
+        setAudioCopyInPlace(on);
+        return;
+    }
+    setLadderMode(on ? 'copy' : 'reencode');
+}
+
+/**
+ * The operator flipped VBR: every re-encoded stream follows, and so does every
+ * stream made from here on. Copied streams are left alone — they keep the
+ * source's own encoding, whatever this says.
+ */
+function setVbr(on: boolean): void {
+    vbrPref.value = on;
+    saveStreamModes({ vbr: on });
+    applyVbrPref(videoRenditions, audioGroups);
+}
+
 function buildEncodeConfig(): EncodeConfig | null {
     if (!canSubmit.value) return null;
 
@@ -2264,6 +2541,100 @@ defineExpose({ editableAudioTracks, buildEncodeConfig, getCanSubmit });
                     title="HLS segment duration in seconds"
                 />
                 <span class="ecf-seg-lbl" aria-hidden="true">s</span>
+            </div>
+            <div class="ecf-stream-modes" data-test="stream-modes">
+                <div class="ecf-stream-mode">
+                    <span class="ecf-seg-lbl" aria-hidden="true">Copy</span>
+                    <div
+                        class="ecf-seg"
+                        role="radiogroup"
+                        aria-label="Copy every stream"
+                    >
+                        <button
+                            type="button"
+                            role="radio"
+                            data-test="stream-copy-on"
+                            :aria-checked="shownCopy === true"
+                            :class="[
+                                'ecf-seg-btn',
+                                shownCopy === true && 'ecf-seg-btn--on',
+                            ]"
+                            :disabled="copyOnBlockedReason != null"
+                            :title="
+                                copyOnBlockedReason ??
+                                (copyKeepsAudioReencoded
+                                    ? 'Copy the source\'s own video ladder; the audio is re-encoded, since only AAC audio can be copied'
+                                    : 'Copy every stream as it is — the source\'s own ladder and audio, no re-encoding')
+                            "
+                            @click="setCopy(true)"
+                        >
+                            On
+                        </button>
+                        <button
+                            type="button"
+                            role="radio"
+                            data-test="stream-copy-off"
+                            :aria-checked="shownCopy === false"
+                            :class="[
+                                'ecf-seg-btn',
+                                shownCopy === false && 'ecf-seg-btn--on',
+                            ]"
+                            :title="
+                                encodingType.value === 'video'
+                                    ? 'Re-encode every stream: a full ladder per angle from its best track, and the audio from each language\'s best track'
+                                    : 'Re-encode every audio stream'
+                            "
+                            @click="setCopy(false)"
+                        >
+                            Off
+                        </button>
+                    </div>
+                </div>
+                <div class="ecf-stream-mode">
+                    <span class="ecf-seg-lbl" aria-hidden="true">VBR</span>
+                    <div
+                        class="ecf-seg"
+                        role="radiogroup"
+                        aria-label="Variable bitrate for every re-encoded stream"
+                    >
+                        <button
+                            type="button"
+                            role="radio"
+                            data-test="stream-vbr-on"
+                            :aria-checked="shownVbr === true"
+                            :class="[
+                                'ecf-seg-btn',
+                                shownVbr === true && 'ecf-seg-btn--on',
+                            ]"
+                            :title="
+                                reencodedStreams.length === 0
+                                    ? 'Every stream is copied and keeps the source\'s own encoding; streams re-encoded later use a variable bitrate'
+                                    : 'Re-encode every stream at a variable bitrate'
+                            "
+                            @click="setVbr(true)"
+                        >
+                            On
+                        </button>
+                        <button
+                            type="button"
+                            role="radio"
+                            data-test="stream-vbr-off"
+                            :aria-checked="shownVbr === false"
+                            :class="[
+                                'ecf-seg-btn',
+                                shownVbr === false && 'ecf-seg-btn--on',
+                            ]"
+                            :title="
+                                reencodedStreams.length === 0
+                                    ? 'Every stream is copied and keeps the source\'s own encoding; streams re-encoded later use a fixed bitrate (CBR)'
+                                    : 'Re-encode every stream at a fixed bitrate (CBR)'
+                            "
+                            @click="setVbr(false)"
+                        >
+                            Off
+                        </button>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -2675,50 +3046,6 @@ defineExpose({ editableAudioTracks, buildEncodeConfig, getCanSubmit });
                 </summary>
                 <div class="ecf-panel-body">
                     <p class="ecf-box-hint">One row per HLS variant stream</p>
-                    <div class="ecf-form-row" data-test="ladder-mode">
-                        <div class="ecf-form-field">
-                            <span class="ecf-field-label">Ladder</span>
-                            <div
-                                class="ecf-seg"
-                                role="radiogroup"
-                                aria-label="How the video ladder is made"
-                            >
-                                <button
-                                    type="button"
-                                    role="radio"
-                                    data-test="ladder-mode-copy"
-                                    :aria-checked="shownLadderMode === 'copy'"
-                                    :class="[
-                                        'ecf-seg-btn',
-                                        shownLadderMode === 'copy' && 'ecf-seg-btn--on',
-                                    ]"
-                                    :disabled="copyLadderBlockedReason != null"
-                                    :title="
-                                        copyLadderBlockedReason ??
-                                        'Copy every track as it is — the source\'s own ladder, no re-encoding'
-                                    "
-                                    @click="setLadderMode('copy')"
-                                >
-                                    {{ multiTrack ? 'Copy source ladder' : 'Copy source' }}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="radio"
-                                    data-test="ladder-mode-reencode"
-                                    :aria-checked="shownLadderMode === 'reencode'"
-                                    :class="[
-                                        'ecf-seg-btn',
-                                        shownLadderMode === 'reencode' &&
-                                            'ecf-seg-btn--on',
-                                    ]"
-                                    title="Encode a full ladder per angle, every rendition made from the angle's best track, and the audio from each language's best track"
-                                    @click="setLadderMode('reencode')"
-                                >
-                                    {{ multiTrack ? 'Re-encode from best track' : 'Re-encode a ladder' }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
                     <p
                         v-if="ladderModeNotice"
                         class="ecf-box-hint ecf-box-hint--warn"
