@@ -290,11 +290,16 @@ export function bitrateToVideoCrf(
  * derives the height: it is the one path that scales by aspect rather than to
  * exact dimensions, which is fine for a preview and would not be for a ladder
  * rung that has to match its playlist.
+ *
+ * `softwareFrames` is for a source the hardware cannot decode: its frames
+ * arrive in system memory, which only the CPU scaler accepts, while the
+ * encoder stays on the hardware.
  */
 export function previewVideoArgs(
     mode: AccelMode,
     useGpu: boolean,
-    scaleFilter?: string
+    scaleFilter?: string,
+    softwareFrames = false
 ): string[] {
     assertEncodable(mode);
     // `,setsar=1` on every scaled path, and inside this helper rather than at
@@ -306,7 +311,12 @@ export function previewVideoArgs(
     // costs nothing on a hardware surface — and it goes after the scaler, since
     // a scale filter derives its output link's ratio from its input.
     const scale = (expr: string) =>
-        scaleFilter ? ['-vf', `${expr},setsar=1`] : [];
+        scaleFilter
+            ? [
+                  '-vf',
+                  `${softwareFrames ? `scale=${scaleFilter}` : expr},setsar=1`,
+              ]
+            : [];
     if (!useGpu) mode = 'cpu';
 
     switch (mode) {

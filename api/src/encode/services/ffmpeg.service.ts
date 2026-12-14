@@ -1623,40 +1623,52 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
                 .filter((r) => !r.copyStream)
                 .map((r) => r.sourceTrackIndex ?? 0)
         );
-        const decode = decodeArgs(this.accelMode, 'preview', tracks.size > 0);
-        if (decode.length === 0) return true;
-
         for (const track of tracks) {
-            try {
-                await execFileAsync(
-                    ffmpegBin(),
-                    [
-                        '-hide_banner',
-                        '-loglevel',
-                        'error',
-                        '-nostdin',
-                        ...decode,
-                        '-i',
-                        inputPath,
-                        '-map',
-                        `0:v:${track}`,
-                        '-frames:v',
-                        '1',
-                        '-vf',
-                        scalerExpr(this.accelMode, 64, 64),
-                        ...previewVideoArgs(this.accelMode, true),
-                        '-an',
-                        '-f',
-                        'null',
-                        '-',
-                    ],
-                    { timeout: 30_000 }
-                );
-            } catch {
+            if (!(await this.decodesTrackOnDevice(inputPath, track)))
                 return false;
-            }
         }
         return true;
+    }
+
+    /**
+     * Whether one video track decodes on the hardware and reaches its scaler
+     * there. True when this machine has no hardware decode to test.
+     */
+    async decodesTrackOnDevice(
+        inputPath: string,
+        track: number
+    ): Promise<boolean> {
+        const decode = decodeArgs(this.accelMode, 'preview', true);
+        if (decode.length === 0) return true;
+        try {
+            await execFileAsync(
+                ffmpegBin(),
+                [
+                    '-hide_banner',
+                    '-loglevel',
+                    'error',
+                    '-nostdin',
+                    ...decode,
+                    '-i',
+                    inputPath,
+                    '-map',
+                    `0:v:${track}`,
+                    '-frames:v',
+                    '1',
+                    '-vf',
+                    scalerExpr(this.accelMode, 64, 64),
+                    ...previewVideoArgs(this.accelMode, true),
+                    '-an',
+                    '-f',
+                    'null',
+                    '-',
+                ],
+                { timeout: 30_000 }
+            );
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     /**
