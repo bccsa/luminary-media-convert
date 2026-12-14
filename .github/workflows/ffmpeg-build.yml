@@ -85,7 +85,7 @@ jobs:
                   "$FF" -hide_banner -version | head -1
                   "$FF" -hide_banner -L | sed -n '2,4p'
                   "$FF" -hide_banner -hwaccels
-                  for e in h264_videotoolbox aac libwebp mjpeg pcm_s16le; do
+                  for e in h264_videotoolbox aac libwebp mjpeg pcm_s16le rawvideo; do
                     "$FF" -hide_banner -encoders | grep -qw "$e" || { echo "MISSING encoder $e"; exit 1; }
                   done
                   # The licensing position, asked of the binary rather than assumed:
@@ -134,6 +134,14 @@ jobs:
                   bytes=$("$FF" -hide_banner -loglevel error -i src.mp4 -ac 1 -ar 8000 -f s16le - | wc -c)
                   test "$bytes" -gt 1000
                   echo "  raw PCM out: $bytes bytes"
+                  # ProbeService's angle detection: a 32x18 grey frame on stdout.
+                  # Without the rawvideo encoder and muxer every grab fails and a
+                  # ladder in one file is offered as one angle per quality.
+                  bytes=$("$FF" -hide_banner -loglevel error \
+                    -f rawvideo -pix_fmt yuv420p -s 320x240 -r 25 -i raw.yuv \
+                    -frames:v 1 -vf "scale=32:18:flags=area,format=gray" -f rawvideo pipe:1 | wc -c)
+                  test "$bytes" -eq 576
+                  echo "  angle-detection sample frame: $bytes bytes"
 
             - uses: actions/upload-artifact@v4
               with:
@@ -184,7 +192,7 @@ jobs:
                   "$FF" -hide_banner -version | head -1
                   "$FF" -hide_banner -L | sed -n '2,4p'
                   "$FF" -hide_banner -hwaccels
-                  for e in h264_nvenc h264_qsv aac libwebp mjpeg pcm_s16le; do
+                  for e in h264_nvenc h264_qsv aac libwebp mjpeg pcm_s16le rawvideo; do
                     "$FF" -hide_banner -encoders | grep -qw "$e" || { echo "MISSING encoder $e"; exit 1; }
                   done
                   # The licensing position, asked of the binary rather than assumed:
@@ -235,3 +243,11 @@ jobs:
                     -f s16le -ar 16000 -ac 1 -i raw.pcm -ac 1 -ar 8000 -f s16le - | wc -c)
                   test "$bytes" -gt 1000
                   echo "  raw PCM out: $bytes bytes"
+                  # ProbeService's angle detection: a 32x18 grey frame on stdout.
+                  # Without the rawvideo encoder and muxer every grab fails and a
+                  # ladder in one file is offered as one angle per quality.
+                  bytes=$("$FF" -hide_banner -loglevel error \
+                    -f rawvideo -pix_fmt yuv420p -s 320x240 -r 25 -i raw.yuv \
+                    -frames:v 1 -vf "scale=32:18:flags=area,format=gray" -f rawvideo pipe:1 | wc -c)
+                  test "$bytes" -eq 576
+                  echo "  angle-detection sample frame: $bytes bytes"

@@ -60,6 +60,7 @@ guess about what an encoder needs:
 | `aac`                                                                                                      | `-c:a aac` — native encoder, no external library                                        |
 | `libwebp` + `mjpeg`                                                                                        | sprite sheets. `ThumbnailService` prefers libwebp and falls back to mjpeg, so both ship |
 | `pcm_s16le`                                                                                                | `WaveformService` pipes raw audio with `-f s16le`                                       |
+| `rawvideo` (encoder and muxer)                                                                             | `ProbeService` angle detection reads 32x18 grey sample frames with `-f rawvideo`        |
 | muxers `hls`, `mp4`, `mpegts`, `image2`, `pcm_s16le`, `segment`, `webp`, `null`                            | HLS output, fMP4/TS segments, sprites, waveform, capability probes                      |
 | demuxer `concat`                                                                                           | `-f concat` for trim segments and storyboard assembly                                   |
 | filters `scale` `scale_cuda` `scale_vt` `vpp_qsv` `fps` `format` `trim` `concat` `tile` `crop` `aresample` | the filter graphs the services compose                                                  |
