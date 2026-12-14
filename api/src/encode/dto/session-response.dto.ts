@@ -321,9 +321,9 @@ export class SessionStatusDto {
             'a source whose keyframe geometry does not support a smart cut is ' +
             're-encoded rather than failed.',
         example:
-            'Quick cut was not possible for this source (Stream stream_720p_1280x720 ' +
-            'has no whole keyframe interval inside the kept range 1.000–2.000s); ' +
-            'the streams were re-encoded instead.',
+            'Quick cut was not possible for this source (Kept range 1.000–1.040s ' +
+            'is only 40 ms long, too short to cut on stream stream_720p_1280x720 ' +
+            '(at least 500 ms is needed)); the streams were re-encoded instead.',
     })
     @Expose()
     fallbackNote?: string;

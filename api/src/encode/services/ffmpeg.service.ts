@@ -43,7 +43,8 @@ import type {
     TrimSegmentDto,
 } from '../dto/encode-config.dto.js';
 import dotenv from 'dotenv';
-import { ffmpegBin, ffprobeBin } from './ffbin.js';
+import { ffmpegBin, ffprobeBin, hlsOutputPath } from './ffbin.js';
+import { audioCopyBitstreamArgs, probeAudioCodecs } from './audio-copy.js';
 import { checkFfmpeg } from './ffmpeg-availability.js';
 import { ALIGNMENT_TOLERANCE_SECONDS } from './copy-mode-eligibility.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
@@ -181,6 +182,12 @@ export interface EncodeResult {
 const AAC_FRAME_SAMPLES = 1024;
 
 /**
+ * Packets read to find a stream's first keyframe: ten seconds at 60 fps, more
+ * than any GOP a recording uses, and still a quick read.
+ */
+const FIRST_KEYFRAME_PROBE_PACKETS = 600;
+
+/**
  * Where a continued audio-only encode starts reading, in seconds of output, so
  * that its second segment is sample for sample segment K of the failed run.
  *
@@ -205,23 +212,9 @@ export function audioWarmUpStart(
     return Math.max(0, boundary - warmUp) * frame;
 }
 
-/**
- * An output path for FFmpeg's HLS muxer, always with `/` separators.
- *
- * These strings do not stay on the filesystem: the muxer derives the URIs it
- * writes into `master.m3u8` from the playlist path it was given. `join()` is
- * platform-specific, so on Windows the master came out carrying
- * `stream_720p_1280x720\playlist.m3u8` — a backslash is not a separator in a
- * URL, so a player resolves the whole thing as one filename, fetches the wrong
- * base, and every `#EXT-X-MAP` init 404s. The collection uploads perfectly and
- * is unplayable, on Windows only.
- *
- * FFmpeg accepts forward slashes on Windows (`C:/…`), so normalising costs
- * nothing and keeps the playlists spec-correct wherever they were produced.
- */
-export function hlsOutputPath(...parts: string[]): string {
-    return join(...parts).replace(/\\/g, '/');
-}
+// Lives with the binaries so the quick-trim runner, which this file imports,
+// can use it too. Re-exported because callers have imported it from here.
+export { hlsOutputPath };
 
 // Defined with the encoder tables it selects between. Re-exported because
 // callers have always imported it from here.
@@ -359,6 +352,12 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
     }
 
     async onModuleDestroy(): Promise<void> {
+        // Marked cancelled before anything is killed, as a user cancel is.
+        // Killing reaches only the processes alive now, so without the flag a
+        // quick trim's queued jobs — and any job between two ffmpeg runs —
+        // would start new ones on the way out; and the killed bridges would
+        // read as a failed quick cut, whose answer is a full re-encode.
+        this.quickTrimCancelled = true;
         if (this.quickTrimProcesses.size > 0) {
             this.logger.log(
                 `Shutting down: killing ${this.quickTrimProcesses.size} ` +
@@ -606,10 +605,12 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
             // stream lists 0.000000, 1.62, 2.62, …). A phantom keyframe at 0
             // would let the planner aim a copy part at a time the seek can
             // never land on, and every trim touching the head would fall back
-            // to precise mode. The stream's first packet IS its first
-            // keyframe, so ask ffprobe for it and trust that instead.
+            // to precise mode. So ask ffprobe for the first keyframe and trust
+            // that instead. Not the first packet: a recording that starts
+            // mid-GOP opens on frames that cannot be decoded, and its first
+            // keyframe comes later.
             if (grid.length > 0) {
-                const firstPts = await this.probeFirstPacketPts(
+                const firstPts = await this.probeFirstKeyframePts(
                     inputPath,
                     `v:${videoTrackIndex}`
                 );
@@ -621,8 +622,11 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    /** First packet presentation time of a stream, or null when unreadable. */
-    private async probeFirstPacketPts(
+    /**
+     * Presentation time of a stream's first keyframe, or null when none shows
+     * up in its first packets or the probe fails.
+     */
+    private async probeFirstKeyframePts(
         inputPath: string,
         streamSpecifier: string
     ): Promise<number | null> {
@@ -635,17 +639,23 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
                     '-select_streams',
                     streamSpecifier,
                     '-show_entries',
-                    'packet=pts_time',
+                    'packet=pts_time,flags',
                     '-of',
                     'csv=p=0',
+                    // Enough packets for a long GOP at a high frame rate.
                     '-read_intervals',
-                    '%+#1',
+                    `%+#${FIRST_KEYFRAME_PROBE_PACKETS}`,
                     inputPath,
                 ],
-                { timeout: 30_000 }
+                { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }
             );
-            const value = parseFloat(stdout.trim().split(',')[0]);
-            return Number.isFinite(value) ? value : null;
+            for (const line of String(stdout).trim().split('\n')) {
+                const [pts, flags] = line.split(',');
+                if (!flags?.startsWith('K')) continue;
+                const value = parseFloat(pts);
+                if (Number.isFinite(value)) return value;
+            }
+            return null;
         } catch {
             return null;
         }
@@ -1140,6 +1150,8 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
             args.push('-filter_complex', audioParts.join(';'));
         }
 
+        // Probed by the first copied group, for its bitstream filter.
+        let audioCodecs: string[] | undefined;
         for (const group of audioGroups) {
             args.push(
                 '-map',
@@ -1148,7 +1160,16 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
                     : `${resume ? 1 : 0}:a:${group.sourceTrackIndex}`
             );
             if (group.copyStream) {
-                args.push(`-c:a:${audioOutputIndex}`, 'copy');
+                args.push(
+                    `-c:a:${audioOutputIndex}`,
+                    'copy',
+                    ...audioCopyBitstreamArgs(
+                        (audioCodecs ??= await probeAudioCodecs(inputPath))[
+                            group.sourceTrackIndex
+                        ],
+                        audioOutputIndex
+                    )
+                );
             } else {
                 args.push(...aacArgs(audioOutputIndex));
                 if (group.vbr) {
@@ -1315,13 +1336,24 @@ export class FfmpegService implements OnModuleInit, OnModuleDestroy {
             args.push('-filter_complex', audioParts.join(';'));
         }
 
+        // A copied group's bitstream filter depends on its codec.
+        const audioCodecs = audioGroups.some((g) => g.copyStream)
+            ? await probeAudioCodecs(inputPath)
+            : [];
         audioGroups.forEach((group, i) => {
             args.push(
                 '-map',
                 trimming ? `[aout${i}]` : `0:a:${group.sourceTrackIndex}`
             );
             if (group.copyStream) {
-                args.push(`-c:a:${i}`, 'copy');
+                args.push(
+                    `-c:a:${i}`,
+                    'copy',
+                    ...audioCopyBitstreamArgs(
+                        audioCodecs[group.sourceTrackIndex],
+                        i
+                    )
+                );
             } else {
                 args.push(...aacArgs(i));
                 if (group.vbr) {
