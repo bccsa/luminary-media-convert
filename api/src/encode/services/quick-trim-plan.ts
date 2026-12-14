@@ -188,6 +188,14 @@ export interface QuickTrimPart {
      * configuration has not changed.
      */
     ownInit: boolean;
+    /**
+     * Set on a bridge that starts before its stream's first keyframe: that
+     * keyframe's time. A recording that starts mid-GOP has nothing decodable
+     * before it, so the bridge holds the keyframe's picture over the gap
+     * instead of encoding no frames at all. Sound and the timeline are left
+     * as they are.
+     */
+    firstFrame?: number;
 }
 
 export interface QuickTrimStreamPlan {
@@ -200,6 +208,12 @@ export interface QuickTrimStreamPlan {
      * "largest keyframe at or before target minus one GOP".
      */
     keyframeStep?: number;
+    /**
+     * The grid's `frameInterval`, when it had one. The runner accepts a copy
+     * that lands less than this after its cut, the same window the planner
+     * used to copy that head, so both sides agree on one frame rate.
+     */
+    frameInterval?: number;
 }
 
 export interface QuickTrimPlan {
@@ -366,10 +380,15 @@ function validateRanges(ranges: QuickTrimRange[]): QuickTrimRejection | null {
 function appendParts(
     parts: QuickTrimPart[],
     rangeIndex: number,
-    spans: { kind: 'bridge' | 'copy'; start: number; end: number }[]
+    spans: { kind: 'bridge' | 'copy'; start: number; end: number }[],
+    firstKeyframe?: number
 ): void {
     for (const span of spans) {
         const previous = parts[parts.length - 1];
+        const beforeFirstFrame =
+            span.kind === 'bridge' &&
+            firstKeyframe !== undefined &&
+            span.start < firstKeyframe - EPSILON;
         parts.push({
             kind: span.kind,
             partIndex: parts.length,
@@ -382,6 +401,7 @@ function appendParts(
                 span.kind === 'bridge' ||
                 previous.kind === 'bridge' ||
                 previous.rangeIndex !== rangeIndex,
+            ...(beforeFirstFrame ? { firstFrame: firstKeyframe } : {}),
         });
     }
 }
@@ -433,30 +453,44 @@ export function planQuickTrim(
                     if (range.outSec - range.inSec < MIN_BRIDGED_RANGE_SECONDS)
                         return rejectSliver(stream.streamDir, range);
                     const [first, second] = thirdsOf(range);
-                    appendParts(parts, rangeIndex, [
-                        { kind: 'bridge', start: range.inSec, end: first },
-                        { kind: 'bridge', start: first, end: second },
-                        { kind: 'bridge', start: second, end: range.outSec },
-                    ]);
+                    appendParts(
+                        parts,
+                        rangeIndex,
+                        [
+                            { kind: 'bridge', start: range.inSec, end: first },
+                            { kind: 'bridge', start: first, end: second },
+                            {
+                                kind: 'bridge',
+                                start: second,
+                                end: range.outSec,
+                            },
+                        ],
+                        stream.keyframes![0]
+                    );
                     continue;
                 }
-                appendParts(parts, rangeIndex, [
-                    {
-                        kind: junctions.headOnKeyframe ? 'copy' : 'bridge',
-                        start: range.inSec,
-                        end: junctions.inPoint,
-                    },
-                    {
-                        kind: 'copy',
-                        start: junctions.inPoint,
-                        end: junctions.outPoint,
-                    },
-                    {
-                        kind: junctions.tailOnKeyframe ? 'copy' : 'bridge',
-                        start: junctions.outPoint,
-                        end: range.outSec,
-                    },
-                ]);
+                appendParts(
+                    parts,
+                    rangeIndex,
+                    [
+                        {
+                            kind: junctions.headOnKeyframe ? 'copy' : 'bridge',
+                            start: range.inSec,
+                            end: junctions.inPoint,
+                        },
+                        {
+                            kind: 'copy',
+                            start: junctions.inPoint,
+                            end: junctions.outPoint,
+                        },
+                        {
+                            kind: junctions.tailOnKeyframe ? 'copy' : 'bridge',
+                            start: junctions.outPoint,
+                            end: range.outSec,
+                        },
+                    ],
+                    stream.keyframes![0]
+                );
                 continue;
             }
 
@@ -497,6 +531,9 @@ export function planQuickTrim(
             streamDir: stream.streamDir,
             parts,
             ...(keyframeStep !== undefined ? { keyframeStep } : {}),
+            ...(stream.frameInterval !== undefined
+                ? { frameInterval: stream.frameInterval }
+                : {}),
         });
     }
 

@@ -521,6 +521,44 @@ describe('quick trim runner', () => {
             ]);
         });
 
+        it('holds the first keyframe over a bridge that starts before it', () => {
+            const bridgeAt = (start: number, end: number): string => {
+                const args = buildBridgeArgs({
+                    inputPath: SOURCE,
+                    streamDirPath: '/out/stream_v',
+                    sourceTrackIndex: 0,
+                    part: {
+                        kind: 'bridge',
+                        partIndex: 0,
+                        rangeIndex: 0,
+                        startNumber: 0,
+                        start,
+                        end,
+                        ownInit: true,
+                        firstFrame: 1.131,
+                    },
+                    rendition: RENDITION,
+                    params: null,
+                    accelMode: 'cpu',
+                    useGpu: false,
+                });
+                return args[args.indexOf('-vf') + 1];
+            };
+
+            // Ends on the keyframe: its picture alone, cloned back to 0.
+            expect(bridgeAt(0, 1.131)).toBe(
+                'trim=start=1.131:end_frame=1,setpts=PTS-STARTPTS,' +
+                    'tpad=start_mode=clone:start_duration=1.131,' +
+                    'setpts=PTS+0/TB'
+            );
+            // Runs past it: the decoded frames follow the clones.
+            expect(bridgeAt(0.3, 1.5)).toBe(
+                'trim=start=1.131:end=1.5,setpts=PTS-STARTPTS,' +
+                    'tpad=start_mode=clone:start_duration=0.831,' +
+                    'setpts=PTS+0.3/TB'
+            );
+        });
+
         it('decodes hardware bridges without a hardware output format', () => {
             const args = buildBridgeArgs({
                 inputPath: SOURCE,
@@ -645,6 +683,41 @@ describe('quick trim runner', () => {
 
             // Landing 15 ms late is more than the half-frame tolerance, but it
             // is the start the planner chose: no re-seek.
+            expect(
+                calls.filter((c) => c.label.startsWith(`${VIDEO_DIR} copy`))
+            ).toHaveLength(1);
+        });
+
+        it('accepts the head the planner chose when the probe reports a higher rate than the planner used', async () => {
+            const calls: JobCall[] = [];
+            // Interlaced PAL: the planner reads 25 fps (avg_frame_rate), the
+            // probe here reports 50 (r_frame_rate). The cut at 20.59 is 30 ms
+            // before the keyframe at 20.62: under a frame at 25 fps, so the
+            // head is copied, but more than a frame at 50.
+            const ranges = [{ inSec: 20.59, outSec: 40 }];
+            const plan = planQuickTrim({
+                streams: [
+                    {
+                        streamDir: VIDEO_DIR,
+                        kind: 'video',
+                        keyframes: grid(),
+                        frameInterval: 0.04,
+                    },
+                    { streamDir: AUDIO_DIR, kind: 'audio', keyframes: null },
+                ],
+                trimSegments: ranges,
+                segmentDuration: 6,
+            });
+            if (isQuickTrimRejection(plan)) throw new Error(plan.reason);
+            expect(plan.streams[0].parts[0].kind).toBe('copy');
+            ptsAnswers = [20.62];
+
+            await runQuickTrim(
+                deps({ runJob: fakeMuxer(calls) }),
+                options(outputDir, ranges),
+                plan
+            );
+
             expect(
                 calls.filter((c) => c.label.startsWith(`${VIDEO_DIR} copy`))
             ).toHaveLength(1);
