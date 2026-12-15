@@ -1,4 +1,4 @@
-import type { Segment } from '../components/segment-editor';
+import { createSegmentId, type Segment } from '../components/segment-editor';
 import type { TrimSegment } from '../types';
 
 /**
@@ -218,4 +218,26 @@ export function sourceToOutputClamped(
         elapsed += r.outSec - r.inSec;
     }
     return elapsed;
+}
+
+/**
+ * Chapters embedded in the source, moved onto the output timeline. A chapter
+ * whose start was cut away begins at the seam instead, and one cut away whole
+ * is dropped. With no trims the timeline is the source's own.
+ */
+export function sourceChaptersToOutput(
+    chapters: readonly { inSec: number; outSec: number; title?: string }[],
+    ranges: readonly TrimSegment[],
+): Segment[] {
+    const map = (t: number) =>
+        ranges.length > 0 ? sourceToOutputClamped(t, ranges) : t;
+    return chapters
+        .map((c) => ({
+            id: createSegmentId(),
+            inSec: map(c.inSec),
+            outSec: map(c.outSec),
+            ...(c.title ? { label: c.title } : {}),
+        }))
+        .filter((s) => s.outSec > s.inSec)
+        .sort((a, b) => a.inSec - b.inSec);
 }

@@ -127,6 +127,15 @@ export interface ProbeResult {
      * angle of its own, and the form keeps treating every track as an angle.
      */
     anglesDetected?: boolean;
+    /** Chapters embedded in the source, on its own timeline. Absent for none. */
+    chapters?: SourceChapter[];
+}
+
+/** One chapter embedded in the source, in source seconds. */
+export interface SourceChapter {
+    inSec: number;
+    outSec: number;
+    title?: string;
 }
 
 // --- Encode Config Types ---
