@@ -12,12 +12,17 @@ import type {
     TrimSegment,
     TrimCopyMode,
 } from '@luminary-media-converter/encode-config';
-import { SegmentEditor, formatTime } from '../components/segment-editor';
+import {
+    SegmentEditor,
+    formatTime,
+    exportChaptersVtt,
+} from '../components/segment-editor';
 import type { Segment } from '../components/segment-editor';
 import type { PlayerSource } from '@luminary-media-converter/player-core';
 import {
     useChapters,
     clearChapterDraftForSession,
+    readChaptersVtt,
 } from '../composables/useChapters';
 import FileDropZone from '../components/FileDropZone.vue';
 import ProgressBar from '../components/ProgressBar.vue';
@@ -1884,6 +1889,43 @@ async function onDiscardChapters() {
     }
 }
 
+const chapterFileInput = ref<HTMLInputElement | null>(null);
+
+/**
+ * A chapters file replaces the list as an unsaved draft: Save keeps it, and
+ * Discard goes back to the saved chapters.
+ */
+async function onImportChapters(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    // Cleared so picking the same file again still fires.
+    input.value = '';
+    if (!file) return;
+    chaptersSaveError.value = null;
+    const segments = readChaptersVtt(
+        await file.text(),
+        chaptersSidePanelDuration.value
+    );
+    if (segments.length === 0) {
+        chaptersSaveError.value = `${file.name} has no chapters in it`;
+        return;
+    }
+    chapterSegments.value = segments;
+}
+
+function onExportChapters() {
+    const url = URL.createObjectURL(
+        new Blob([exportChaptersVtt(chapterSegments.value)], {
+            type: 'text/vtt',
+        })
+    );
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'chapters.vtt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 // Once the encode is submitted the bottom timeline becomes the chapter editor,
 // and it stays in step with the chapter list beside the player in both
 // directions. Trim markers never take part.
@@ -3080,6 +3122,40 @@ onUnmounted(() => {
                                             >
                                                 Clear all
                                             </button>
+                                            <template v-if="canSaveChapters">
+                                                <input
+                                                    ref="chapterFileInput"
+                                                    type="file"
+                                                    accept=".vtt,text/vtt"
+                                                    class="hidden"
+                                                    data-test="importChaptersInput"
+                                                    @change="onImportChapters"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    class="chapter-toolbar-muted"
+                                                    title="Replace the chapters with a .vtt file · Discard goes back"
+                                                    data-test="importChapters"
+                                                    @click="
+                                                        chapterFileInput?.click()
+                                                    "
+                                                >
+                                                    Import VTT
+                                                </button>
+                                                <button
+                                                    v-if="
+                                                        chapterSegments.length >
+                                                        0
+                                                    "
+                                                    type="button"
+                                                    class="chapter-toolbar-muted"
+                                                    title="Download the chapters as a .vtt file"
+                                                    data-test="exportChapters"
+                                                    @click="onExportChapters"
+                                                >
+                                                    Export VTT
+                                                </button>
+                                            </template>
                                             <span
                                                 v-if="
                                                     canSaveChapters &&

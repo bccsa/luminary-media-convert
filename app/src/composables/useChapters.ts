@@ -50,6 +50,20 @@ function clearLocal(sessionId: string): void {
     }
 }
 
+/**
+ * Chapters from a `.vtt` file, in time order and inside the video: a cue that
+ * starts at or past `duration` is dropped, and one that runs past it is cut
+ * there. A file made for a longer cut of the video still loads what fits.
+ */
+export function readChaptersVtt(text: string, duration: number): Segment[] {
+    return parseVtt(text)
+        .filter((s) => !(duration > 0) || s.inSec < duration)
+        .map((s) =>
+            duration > 0 && s.outSec > duration ? { ...s, outSec: duration } : s,
+        )
+        .sort((a, b) => a.inSec - b.inSec);
+}
+
 /** Remove persisted chapter draft for a session (e.g. after delete or from session list). */
 export function clearChapterDraftForSession(sessionId: string): void {
     clearLocal(sessionId);
