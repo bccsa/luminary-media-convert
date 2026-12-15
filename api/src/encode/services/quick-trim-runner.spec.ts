@@ -517,7 +517,8 @@ describe('quick trim runner', () => {
                 '-map',
                 '0:v:6',
                 '-vf',
-                'trim=start=20:end=20.62',
+                // The last frame kept (50 fps) is over by the part's end.
+                'trim=start=20:end=20.601',
                 // Stops the decode at the bridge: the trim filter only
                 // discards, and without -to a head bridge reads to EOF.
                 '-to',
@@ -583,6 +584,7 @@ describe('quick trim runner', () => {
                     },
                     rendition: RENDITION,
                     params: null,
+                    frameInterval: 0.04,
                     accelMode: 'cpu',
                     useGpu: false,
                 });
@@ -622,18 +624,61 @@ describe('quick trim runner', () => {
                 '1.131',
             ]);
 
-            // Ends on the keyframe: its picture alone, cloned back to 0.
+            // Ends on the keyframe: its picture alone, cloned back to 0, and
+            // no clone running into the next part.
             expect(bridgeAt(0, 1.131)).toBe(
                 'trim=start=1.131:end_frame=1,setpts=PTS-STARTPTS,' +
                     'tpad=start_mode=clone:start_duration=1.131,' +
-                    'setpts=PTS+0/TB'
+                    'setpts=PTS+0/TB,trim=end=1.092'
             );
             // Runs past it: the decoded frames follow the clones.
             expect(bridgeAt(0.3, 1.5)).toBe(
                 'trim=start=1.131:end=1.5,setpts=PTS-STARTPTS,' +
                     'tpad=start_mode=clone:start_duration=0.831,' +
-                    'setpts=PTS+0.3/TB'
+                    'setpts=PTS+0.3/TB,trim=end=1.461'
             );
+        });
+
+        it('ends a bridge on a frame that is over by the next part', () => {
+            const filterFor = (
+                start: number,
+                end: number,
+                frameInterval?: number
+            ): string => {
+                const args = buildBridgeArgs({
+                    inputPath: SOURCE,
+                    streamDirPath: '/out/stream_v',
+                    sourceTrackIndex: 0,
+                    part: {
+                        kind: 'bridge',
+                        partIndex: 2,
+                        rangeIndex: 0,
+                        startNumber: 200000,
+                        start,
+                        end,
+                        ownInit: true,
+                    },
+                    rendition: RENDITION,
+                    params: {
+                        pixFmt: 'yuv420p',
+                        profile: 'Main',
+                        frameRate: 50,
+                    },
+                    frameInterval,
+                    accelMode: 'cpu',
+                    useGpu: false,
+                });
+                return args[args.indexOf('-vf') + 1];
+            };
+
+            // A 25 fps frame at 6.483 runs to 6.523, past a cut at 6.5.
+            expect(filterFor(5.083, 6.5, 0.04)).toBe(
+                'trim=start=5.083:end=6.461'
+            );
+            // Without the planner's interval, the probed rate stands in.
+            expect(filterFor(5.083, 6.5)).toBe('trim=start=5.083:end=6.481');
+            // Under two frames long: the first frame is kept regardless.
+            expect(filterFor(10, 10.05, 0.04)).toBe('trim=start=10:end=10.041');
         });
 
         it('decodes hardware bridges without a hardware output format', () => {
