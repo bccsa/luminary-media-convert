@@ -156,6 +156,21 @@ export function angleGroupIdForTrack(
     return angles.find((a) => a.id === angle)?.groupId;
 }
 
+/** The source video tracks the renditions of angle `angleId` are made from. */
+export function angleSourceTracks(
+    config: EncodeConfigDto,
+    angleId: number
+): number[] {
+    const tracks: number[] = [];
+    for (const r of config.videoRenditions ?? []) {
+        const track = r.sourceTrackIndex ?? 0;
+        if (angleOf(r) === angleId && !tracks.includes(track)) {
+            tracks.push(track);
+        }
+    }
+    return tracks;
+}
+
 /** A `GROUP-ID` from a name: letters, digits, `_` and `-` only. */
 export function sanitizeGroupId(value: string): string {
     return (

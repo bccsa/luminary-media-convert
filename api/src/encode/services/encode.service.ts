@@ -45,7 +45,11 @@ import {
     type EncodeResult,
     type WaveLayout,
 } from './ffmpeg.service.js';
-import { angleGroupIdForTrack } from './output-angles.js';
+import {
+    angleGroupIdForTrack,
+    angleSourceTracks,
+    outputAngles,
+} from './output-angles.js';
 import {
     isQuickTrimConfig,
     isQuickTrimRejection,
@@ -60,7 +64,10 @@ import {
 } from './quick-trim-runner.js';
 import type { EncodeConfigDto } from '../dto/encode-config.dto.js';
 import { EncryptionService } from './encryption.service.js';
-import { ThumbnailService } from './thumbnail.service.js';
+import {
+    selectStoryboardTrack,
+    ThumbnailService,
+} from './thumbnail.service.js';
 import { defaultAngleTracks } from './picture-groups.js';
 import {
     readCachedWaveform,
@@ -722,6 +729,7 @@ export class EncodeService implements OnModuleInit {
             // The flag's meaning — "no thumbnails in the output" — is unchanged.
             let thumbnailsVttRelPath: string | undefined;
             let thumbnailsTrackIndex: number | undefined;
+            let angleStrips: { uri: string; groupId: string }[] = [];
             if (
                 session.encodeConfig.type === 'video' &&
                 session.config.thumbnails !== false
@@ -756,6 +764,15 @@ export class EncodeService implements OnModuleInit {
                 } catch (err) {
                     this.logger.warn(
                         `Thumbnail generation failed for session ${sessionId}: ${(err as Error).message}`
+                    );
+                }
+                if (thumbnailsTrackIndex !== undefined) {
+                    angleStrips = await this.packOtherAngleStrips(
+                        sessionId,
+                        session,
+                        outputDir,
+                        encodeResult.alignmentOffset,
+                        thumbnailsTrackIndex
                     );
                 }
             }
@@ -888,6 +905,7 @@ export class EncodeService implements OnModuleInit {
                           ),
                       ]
                     : []),
+                ...angleStrips.map((s) => thumbnailsEntry(s.uri, s.groupId)),
             ]);
 
             // Encrypt the text assets — playlists and VTT sidecars — last.
@@ -1356,6 +1374,64 @@ export class EncodeService implements OnModuleInit {
             resume,
             doneSec: ((plan.skip + waveFraction) / layout.length) * duration,
         };
+    }
+
+    /**
+     * A thumbnail strip for every angle but the one the upload sampled
+     * (`sampledTrack`), so scrubbing on any angle shows that angle's picture.
+     * Each is sampled from the angle's cheapest usable track, one after the
+     * other. An angle that fails ships without a strip and the player shows
+     * the default one there. Never throws: the encode is already done.
+     */
+    private async packOtherAngleStrips(
+        sessionId: string,
+        session: Session,
+        outputDir: string,
+        alignmentOffset: number,
+        sampledTrack: number
+    ): Promise<{ uri: string; groupId: string }[]> {
+        const config = session.encodeConfig;
+        if (!config) return [];
+        const sampledGroup = angleGroupIdForTrack(config, sampledTrack);
+        if (!sampledGroup) return [];
+
+        const strips: { uri: string; groupId: string }[] = [];
+        for (const angle of outputAngles(config)) {
+            if (angle.groupId === sampledGroup) continue;
+            const ofAngle = angleSourceTracks(config, angle.id);
+            const track = selectStoryboardTrack(
+                session.probeResult?.videoTracks.filter((t) =>
+                    ofAngle.includes(t.index)
+                )
+            );
+            if (!track) continue;
+            try {
+                const result = await this.thumbnailService.packAngleForDelivery(
+                    {
+                        sessionId,
+                        inputPath: session.filePath!,
+                        outputDir,
+                        sourceDuration:
+                            session.probeResult?.format?.duration ?? 0,
+                        alignmentOffset,
+                        trimSegments: config.trimSegments,
+                        track,
+                        groupId: angle.groupId,
+                    }
+                );
+                if (result) {
+                    strips.push({
+                        uri: result.vttRelativePath,
+                        groupId: angle.groupId,
+                    });
+                }
+            } catch (err) {
+                this.logger.warn(
+                    `Thumbnails for angle ${angle.groupId} of session ${sessionId} failed: ${(err as Error).message}`
+                );
+            }
+        }
+        return strips;
     }
 
     /**
