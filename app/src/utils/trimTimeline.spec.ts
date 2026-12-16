@@ -6,6 +6,7 @@ import {
     mapSegmentsToTimeline,
     outputToSource,
     slicePeaksToTrims,
+    sourceChaptersToOutput,
     sourceToOutput,
     sourceToOutputClamped,
     toOutputSegments,
@@ -331,5 +332,39 @@ describe('sourceToOutputClamped', () => {
     it('never strands the playhead at zero mid-playback', () => {
         // The bug this exists for: 65s played back as 0 and stuck there.
         expect(sourceToOutputClamped(65, ranges)).not.toBe(0);
+    });
+});
+
+describe('sourceChaptersToOutput', () => {
+    const chapters = [
+        { inSec: 30, outSec: 60, title: 'Sermon' },
+        { inSec: 0, outSec: 10, title: 'Intro' },
+        { inSec: 10, outSec: 30, title: 'Songs' },
+    ];
+    const times = (s: { inSec: number; outSec: number; label?: string }[]) =>
+        s.map((c) => [c.inSec, c.outSec, c.label]);
+
+    it('keeps the chapters as they are, in order, with no trims', () => {
+        expect(times(sourceChaptersToOutput(chapters, []))).toEqual([
+            [0, 10, 'Intro'],
+            [10, 30, 'Songs'],
+            [30, 60, 'Sermon'],
+        ]);
+    });
+
+    it('starts a chapter at the seam when its start was cut, and drops one cut whole', () => {
+        // Keep 5–8 and 20–50: Intro is partly kept, Songs from 20, Sermon to 50.
+        const kept = [
+            { inSec: 5, outSec: 8 },
+            { inSec: 20, outSec: 50 },
+        ];
+        expect(times(sourceChaptersToOutput(chapters, kept))).toEqual([
+            [0, 3, 'Intro'],
+            [3, 13, 'Songs'],
+            [13, 33, 'Sermon'],
+        ]);
+        expect(
+            sourceChaptersToOutput([{ inSec: 10, outSec: 15 }], kept),
+        ).toEqual([]);
     });
 });

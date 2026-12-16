@@ -249,6 +249,20 @@ export class FormatInfoDto {
     formatName: string;
 }
 
+export class SourceChapterDto {
+    @ApiProperty({ example: 0 })
+    @Expose()
+    inSec: number;
+
+    @ApiProperty({ example: 312.5 })
+    @Expose()
+    outSec: number;
+
+    @ApiPropertyOptional({ example: 'Welcome' })
+    @Expose()
+    title?: string;
+}
+
 export class ProbeResultDto {
     @ApiProperty({ type: FormatInfoDto })
     @Type(() => FormatInfoDto)
@@ -274,4 +288,13 @@ export class ProbeResultDto {
     })
     @Expose()
     anglesDetected?: boolean;
+
+    @ApiPropertyOptional({
+        type: [SourceChapterDto],
+        description:
+            'Chapters embedded in the source, on its own timeline, in time order.',
+    })
+    @Type(() => SourceChapterDto)
+    @Expose()
+    chapters?: SourceChapterDto[];
 }
