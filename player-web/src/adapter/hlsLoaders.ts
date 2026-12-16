@@ -20,11 +20,12 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
  * hls.js's loader, answering `luminary://key` from memory and `luminary://live/<n>` from the
  * serving layer; every other request goes to the loader hls.js would have used.
  */
-export function createLuminaryLoader(state: LoaderState): LoaderConstructor {
+export function createLuminaryLoader(state: LoaderState, outage?: SegmentOutage): LoaderConstructor {
     const Base: LoaderConstructor = Hls.DefaultConfig.loader;
 
     return class LuminaryLoader extends Base {
         private liveAbort: AbortController | null = null;
+        private held: ReturnType<typeof setTimeout> | null = null;
 
         override load(
             context: LoaderContext,
@@ -33,17 +34,47 @@ export function createLuminaryLoader(state: LoaderState): LoaderConstructor {
         ): void {
             if (isKeyPlaceholder(context.url)) return this.loadKey(context, callbacks);
             if (isLivePlaylistUri(context.url)) return this.loadLive(context, config, callbacks);
-            super.load(context, config, callbacks);
+            if (!outage || !('frag' in context)) return super.load(context, config, callbacks);
+
+            const reported: LoaderCallbacks = {
+                ...callbacks,
+                onSuccess: (...args) => {
+                    outage.loaded(context.url);
+                    callbacks.onSuccess(...args);
+                },
+                onError: (...args) => {
+                    outage.failed(context.url);
+                    callbacks.onError(...args);
+                },
+                onTimeout: (...args) => {
+                    outage.failed(context.url);
+                    callbacks.onTimeout(...args);
+                },
+            };
+            const hold = outage.holdFor(context.url);
+            if (hold === 0) return super.load(context, config, reported);
+            this.context = context;
+            this.held = setTimeout(() => {
+                this.held = null;
+                super.load(context, config, reported);
+            }, hold);
         }
 
         override abort(): void {
+            this.release();
             this.liveAbort?.abort();
             super.abort();
         }
 
         override destroy(): void {
+            this.release();
             this.liveAbort?.abort();
             super.destroy();
+        }
+
+        private release(): void {
+            if (this.held) clearTimeout(this.held);
+            this.held = null;
         }
 
         private loadKey(context: LoaderContext, callbacks: LoaderCallbacks): void {
@@ -125,21 +156,58 @@ export function createLuminaryLoader(state: LoaderState): LoaderConstructor {
  */
 export const BYTE_RANGE_TTFB_MS = 60_000;
 
-/** How long a failing segment is retried in place before hls.js gives up on it. */
+/** How long segments may keep failing before the outage is reported as a playback failure. */
 export const SEGMENT_RETRY_WINDOW_MS = 120_000;
 
 /** The longest wait between two tries: playback resumes at most this long after the segments return. */
 export const SEGMENT_RETRY_MAX_DELAY_MS = 4_000;
 
-const SEGMENT_RETRY_FIRST_DELAY_MS = 1_000;
+/** The shortest wait before a segment that just failed is asked for again. */
+export const SEGMENT_RETRY_MIN_GAP_MS = 1_000;
 
-/** Tries that fill the window: the delay doubles from the first until it reaches the cap. */
-function segmentRetries(): number {
-    let tries = 0;
-    for (let spent = 0; spent < SEGMENT_RETRY_WINDOW_MS; tries++) {
-        spent += Math.min(SEGMENT_RETRY_FIRST_DELAY_MS * 2 ** tries, SEGMENT_RETRY_MAX_DELAY_MS);
+/**
+ * One player's run of failing segment loads, as its loader sees them.
+ *
+ * hls.js skips its wait between tries while the element is seeking, and iOS Safari seeks on its own
+ * during a stall, so tries can come back to back: the loader holds back a segment that failed less
+ * than {@link SEGMENT_RETRY_MIN_GAP_MS} ago. And hls.js never gives up on a segment itself (see
+ * {@link loadPolicyConfig}), so the outage reports when it has lasted {@link SEGMENT_RETRY_WINDOW_MS},
+ * with every failure past that, for the player to fail playback.
+ */
+export class SegmentOutage {
+    private since: number | null = null;
+    private readonly retryAt = new Map<string, number>();
+
+    constructor(
+        private readonly onLasting: () => void = () => {},
+        private readonly clock: () => number = now
+    ) {}
+
+    failed(url: string): void {
+        const at = this.clock();
+        this.since ??= at;
+        this.retryAt.set(url, at + SEGMENT_RETRY_MIN_GAP_MS);
+        if (at - this.since >= SEGMENT_RETRY_WINDOW_MS) this.onLasting();
     }
-    return tries;
+
+    loaded(url: string): void {
+        this.retryAt.delete(url);
+    }
+
+    /**
+     * Playback moved forward again: the outage is over. A segment arriving is not enough, since a
+     * rebuilt engine loads again the one it already played from while the next still fails.
+     */
+    recovered(): void {
+        this.since = null;
+        this.retryAt.clear();
+    }
+
+    /** How long a request for `url` waits before it goes out. */
+    holdFor(url: string): number {
+        const at = this.retryAt.get(url);
+        return at === undefined ? 0 : Math.max(0, at - this.clock());
+    }
 }
 
 /**
@@ -160,6 +228,13 @@ export function shouldRetrySegment(
     return status !== undefined && status !== 401 && status !== 403;
 }
 
+/**
+ * Tries hls.js may make on one segment: never reached in practice. Out of tries, hls.js marks every
+ * segment left as a gap and jumps to the end of the video, which reads as the video ending; a
+ * lasting outage is ended by {@link SegmentOutage} instead.
+ */
+export const SEGMENT_RETRY_CEILING = 10_000;
+
 /** The slice of hls.js config that stays fixed across sources. */
 export function loadPolicyConfig(): HlsJsConfig {
     const base = Hls.DefaultConfig.fragLoadPolicy.default;
@@ -169,8 +244,8 @@ export function loadPolicyConfig(): HlsJsConfig {
                 ...base,
                 maxTimeToFirstByteMs: Math.max(base.maxTimeToFirstByteMs, BYTE_RANGE_TTFB_MS),
                 errorRetry: {
-                    maxNumRetry: segmentRetries(),
-                    retryDelayMs: SEGMENT_RETRY_FIRST_DELAY_MS,
+                    maxNumRetry: SEGMENT_RETRY_CEILING,
+                    retryDelayMs: SEGMENT_RETRY_MIN_GAP_MS,
                     maxRetryDelayMs: SEGMENT_RETRY_MAX_DELAY_MS,
                     shouldRetry: shouldRetrySegment,
                 },

@@ -21,7 +21,7 @@ export type { HlsJsVideoElement } from './adapter/hlsTypes';
 
 // The hls.js request seam: one loader that answers `luminary://key` and `luminary://live/…`, and the
 // load policy that stops a cold byte-range chunk being abandoned.
-export { createLuminaryLoader, loadPolicyConfig, BYTE_RANGE_TTFB_MS, type LoaderState } from './adapter/hlsLoaders';
+export { createLuminaryLoader, loadPolicyConfig, SegmentOutage, BYTE_RANGE_TTFB_MS, type LoaderState } from './adapter/hlsLoaders';
 export { HlsStallSignals, type HlsStallSignalHooks } from './adapter/hlsStallSignals';
 export { initialBandwidth, persistBandwidth, BANDWIDTH_STORAGE_KEY } from './adapter/hlsBandwidth';
 export { monotonicNow } from './drivers/clock';
