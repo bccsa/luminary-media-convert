@@ -125,12 +125,56 @@ export function createLuminaryLoader(state: LoaderState): LoaderConstructor {
  */
 export const BYTE_RANGE_TTFB_MS = 60_000;
 
+/** How long a failing segment is retried in place before hls.js gives up on it. */
+export const SEGMENT_RETRY_WINDOW_MS = 120_000;
+
+/** The longest wait between two tries: playback resumes at most this long after the segments return. */
+export const SEGMENT_RETRY_MAX_DELAY_MS = 4_000;
+
+const SEGMENT_RETRY_FIRST_DELAY_MS = 1_000;
+
+/** Tries that fill the window: the delay doubles from the first until it reaches the cap. */
+function segmentRetries(): number {
+    let tries = 0;
+    for (let spent = 0; spent < SEGMENT_RETRY_WINDOW_MS; tries++) {
+        spent += Math.min(SEGMENT_RETRY_FIRST_DELAY_MS * 2 ** tries, SEGMENT_RETRY_MAX_DELAY_MS);
+    }
+    return tries;
+}
+
+/**
+ * Whether a failed segment is worth another try. hls.js retries only 5xx and an offline browser,
+ * so a segment that 404s while the storage catches up, or a connection that drops with the device
+ * still online (status 0), would skip straight to a level switch and, with nowhere to switch to,
+ * leave playback stalled for good. Refused access and a parse or decrypt failure stay final.
+ */
+export function shouldRetrySegment(
+    config: { maxNumRetry: number } | null | undefined,
+    retryCount: number,
+    isTimeout: boolean,
+    response: { code?: number } | undefined
+): boolean {
+    if (!config || retryCount >= config.maxNumRetry) return false;
+    if (isTimeout) return true;
+    const status = response?.code;
+    return status !== undefined && status !== 401 && status !== 403;
+}
+
 /** The slice of hls.js config that stays fixed across sources. */
 export function loadPolicyConfig(): HlsJsConfig {
     const base = Hls.DefaultConfig.fragLoadPolicy.default;
     return {
         fragLoadPolicy: {
-            default: { ...base, maxTimeToFirstByteMs: Math.max(base.maxTimeToFirstByteMs, BYTE_RANGE_TTFB_MS) },
+            default: {
+                ...base,
+                maxTimeToFirstByteMs: Math.max(base.maxTimeToFirstByteMs, BYTE_RANGE_TTFB_MS),
+                errorRetry: {
+                    maxNumRetry: segmentRetries(),
+                    retryDelayMs: SEGMENT_RETRY_FIRST_DELAY_MS,
+                    maxRetryDelayMs: SEGMENT_RETRY_MAX_DELAY_MS,
+                    shouldRetry: shouldRetrySegment,
+                },
+            },
         },
     };
 }

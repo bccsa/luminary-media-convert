@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hls } from '@videojs/hlsjs-video';
-import { BYTE_RANGE_TTFB_MS, createLuminaryLoader, loadPolicyConfig } from '../src/adapter/hlsLoaders';
+import {
+    BYTE_RANGE_TTFB_MS,
+    SEGMENT_RETRY_MAX_DELAY_MS,
+    SEGMENT_RETRY_WINDOW_MS,
+    createLuminaryLoader,
+    loadPolicyConfig,
+    shouldRetrySegment,
+} from '../src/adapter/hlsLoaders';
 import type { LoaderCallbacks, LoaderContext } from '../src/adapter/hlsTypes';
 
 const KEY = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
@@ -136,11 +143,41 @@ describe('load policy', () => {
         expect(policy.maxTimeToFirstByteMs).toBeGreaterThanOrEqual(BYTE_RANGE_TTFB_MS);
     });
 
-    it('keeps hls.js\'s retry behaviour', () => {
+    it('keeps hls.js\'s load and timeout limits', () => {
         const base = Hls.DefaultConfig.fragLoadPolicy.default;
         const policy = loadPolicyConfig().fragLoadPolicy!.default;
         expect(policy.maxLoadTimeMs).toBe(base.maxLoadTimeMs);
-        expect(policy.errorRetry).toEqual(base.errorRetry);
         expect(policy.timeoutRetry).toEqual(base.timeoutRetry);
+    });
+
+    it('retries a failing segment for the whole window, never waiting longer than the cap', () => {
+        const retry = loadPolicyConfig().fragLoadPolicy!.default.errorRetry!;
+        let spent = 0;
+        for (let n = 0; n < retry.maxNumRetry; n++) {
+            spent += Math.min(retry.retryDelayMs * 2 ** n, retry.maxRetryDelayMs);
+        }
+        expect(spent).toBeGreaterThanOrEqual(SEGMENT_RETRY_WINDOW_MS);
+        expect(spent).toBeLessThan(SEGMENT_RETRY_WINDOW_MS + SEGMENT_RETRY_MAX_DELAY_MS);
+        expect(retry.maxRetryDelayMs).toBe(SEGMENT_RETRY_MAX_DELAY_MS);
+        expect(retry.shouldRetry).toBe(shouldRetrySegment);
+    });
+});
+
+describe('shouldRetrySegment', () => {
+    const config = { maxNumRetry: 3 };
+
+    it('retries a missing segment, a dropped connection, a server error and a timeout', () => {
+        expect(shouldRetrySegment(config, 0, false, { code: 404 })).toBe(true);
+        expect(shouldRetrySegment(config, 0, false, { code: 0 })).toBe(true);
+        expect(shouldRetrySegment(config, 0, false, { code: 503 })).toBe(true);
+        expect(shouldRetrySegment(config, 0, true, undefined)).toBe(true);
+    });
+
+    it('gives up on refused access, on a failure that is not a load, and once the tries run out', () => {
+        expect(shouldRetrySegment(config, 0, false, { code: 401 })).toBe(false);
+        expect(shouldRetrySegment(config, 0, false, { code: 403 })).toBe(false);
+        expect(shouldRetrySegment(config, 0, false, undefined)).toBe(false);
+        expect(shouldRetrySegment(config, 3, false, { code: 404 })).toBe(false);
+        expect(shouldRetrySegment(null, 0, false, { code: 404 })).toBe(false);
     });
 });
