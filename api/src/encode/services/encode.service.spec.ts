@@ -33,6 +33,12 @@ import {
     type PipelineProgress,
     type SegmentPipeline,
 } from './segment-pipeline.service.js';
+import {
+    MAX_HARDWARE_SESSIONS,
+    forgetPreviewSession,
+    notePreviewNeedsSession,
+    resetEncoderSessions,
+} from './encoder-sessions.js';
 import type { CreateSessionDto } from '../dto/create-session.dto.js';
 import type { EncodeConfigDto } from '../dto/encode-config.dto.js';
 
@@ -2235,6 +2241,103 @@ describe('EncodeService — continuing a ladder in waves', () => {
     afterEach(() => {
         rmSync(testWorkDir, { recursive: true, force: true });
         delete process.env.WORK_DIR;
+        resetEncoderSessions();
+    });
+
+    describe('the encoder sessions a run plans its waves around', () => {
+        const capsPlanned = () =>
+            ffmpegService.waveLayout.mock.calls.map(
+                (call: unknown[]) => call[1]
+            );
+
+        function encodableSession() {
+            const session = sessionService.create(makeConfig());
+            const source = join(testWorkDir, 'source.mp4');
+            writeFileSync(source, 'video');
+            sessionService.setFilePath(session.id, source);
+            sessionService.setProbeResult(session.id, {
+                format: { duration: 120, bitrateKbps: 5000, formatName: 'mp4' },
+                videoTracks: [],
+                audioTracks: [],
+            } as any);
+            sessionService.setEncodeConfig(session.id, makeEncodeConfig());
+            return session;
+        }
+
+        it('keeps the cap of the run it continues, though the preview has closed since', async () => {
+            const session = encodableSession();
+            notePreviewNeedsSession(session.id);
+            await service.processSession(session.id);
+            forgetPreviewSession(session.id);
+
+            await service.processSession(session.id);
+
+            expect(encodes[1].waveResume).toEqual({
+                skip: 1,
+                resume: undefined,
+            });
+            expect(new Set(capsPlanned())).toEqual(
+                new Set([MAX_HARDWARE_SESSIONS - 1])
+            );
+            expect(encodes[1].sessionCap).toBe(MAX_HARDWARE_SESSIONS - 1);
+        });
+
+        it('decides again for a fresh encode after a finished one', async () => {
+            const session = encodableSession();
+            sessionService.setEncoderSessionCap(
+                session.id,
+                MAX_HARDWARE_SESSIONS - 1
+            );
+
+            const run = await (service as any).prepareRun(
+                sessionService.get(session.id),
+                undefined
+            );
+
+            expect(run.layout).toBe(waves);
+            expect(capsPlanned()).toEqual([MAX_HARDWARE_SESSIONS]);
+            expect(sessionService.get(session.id)!.encoderSessionCap).toBe(
+                MAX_HARDWARE_SESSIONS
+            );
+        });
+
+        it('decides again when a failed run cannot be continued, and records the waves of the new cap', async () => {
+            const oneWave = [
+                {
+                    masterName: 'master.m3u8',
+                    videoStreams: ['stream_720p', 'stream_240p'],
+                    audioStreams: ['stream_a'],
+                },
+            ];
+            ffmpegService.waveLayout.mockImplementation(
+                (_config: EncodeConfigDto, cap?: number) =>
+                    cap === MAX_HARDWARE_SESSIONS ? oneWave : waves
+            );
+            const session = encodableSession();
+            notePreviewNeedsSession(session.id);
+            await service.processSession(session.id);
+            forgetPreviewSession(session.id);
+            // Other settings: what the failed run left cannot be continued.
+            sessionService.setEncodeConfig(session.id, {
+                ...makeEncodeConfig(),
+                segmentDuration: 4,
+            });
+
+            const run = await (service as any).prepareRun(
+                sessionService.get(session.id),
+                undefined
+            );
+
+            expect(run.skipWaves).toBeUndefined();
+            expect(run.layout).toBe(oneWave);
+            expect(sessionService.get(session.id)!.encoderSessionCap).toBe(
+                MAX_HARDWARE_SESSIONS
+            );
+            expect((await run.store.readState()).videoStreams).toEqual([
+                'stream_720p',
+                'stream_240p',
+            ]);
+        });
     });
 
     it("tells the pipeline when a wave's streams have finished, so it packs their last block", async () => {

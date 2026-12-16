@@ -134,9 +134,9 @@ describe('SessionView', () => {
         });
         waveform.mockResolvedValue({ peaks: [0.1, 0.9, 0.4] });
         deleteSessionMock.mockResolvedValue(undefined);
-        // Routed by URL: a single blanket shape made previewAudioTracks a
-        // non-array and the resulting render error took the whole mount down,
-        // which then looked like "the view never loaded the session".
+        // Routed by URL: a single blanket shape once handed a list-reading
+        // route a non-array, and the resulting render error took the whole
+        // mount down, which then looked like "the view never loaded the session".
         vi.stubGlobal(
             'fetch',
             vi.fn().mockImplementation((input: unknown) => {
@@ -148,7 +148,6 @@ describe('SessionView', () => {
                     json: async () => body,
                     text: async () => text,
                 });
-                if (url.includes('/preview/audio-tracks')) return reply([]);
                 if (url.includes('/waveform')) return reply({ peaks: [0.2, 0.6] });
                 if (url.includes('thumbnails.vtt'))
                     return Promise.resolve(reply({}, 'WEBVTT\n'));
@@ -1058,6 +1057,151 @@ describe('SessionView', () => {
             await flushPromises();
 
             expect(strip().props('showAside')).toBe(true);
+        });
+    });
+
+    describe('a source file that does not play directly', () => {
+        /** The player strip, with the state SessionView reads off its ref. */
+        const playerStrip = {
+            ...PLAYER_STRIP_STUB,
+            data: () => ({ lifecycle: 'loading', errorCode: undefined }),
+            methods: { reload: vi.fn() },
+        };
+
+        /** An MP4 any Chromium plays as it is. */
+        const directProbe = {
+            format: { duration: 120, formatName: 'mov,mp4,m4a,3gp,3g2,mj2' },
+            videoTracks: [
+                {
+                    codec: 'h264',
+                    pixFmt: 'yuv420p',
+                    width: 1920,
+                    height: 1080,
+                    frameRate: 25,
+                },
+            ],
+            audioTracks: [{ codec: 'aac', language: 'eng' }],
+        };
+
+        async function mountDirect() {
+            detail.mockResolvedValue(
+                uploadedSession({ probeResult: directProbe })
+            );
+            status.mockResolvedValue({
+                status: 'uploaded',
+                probeResult: directProbe,
+            });
+            const wrapper = shallowMount(SessionView, {
+                global: {
+                    stubs: {
+                        Teleport: true,
+                        Transition: true,
+                        RouterLink: true,
+                        SessionPlayerStrip: playerStrip,
+                        SessionTopline: false,
+                    },
+                },
+            });
+            await flushPromises();
+            const strip = wrapper.findComponent({ name: 'SessionPlayerStrip' });
+            const player = strip.vm as unknown as {
+                lifecycle: string;
+                errorCode?: string;
+            };
+            return { strip, player };
+        }
+
+        const playsDirectly = (strip: { props: (k: string) => unknown }) =>
+            strip.props('nativePreviewAudio') === true;
+
+        it('gets the converted preview when the browser cannot play it', async () => {
+            const { strip, player } = await mountDirect();
+            expect(playsDirectly(strip)).toBe(true);
+
+            player.errorCode = 'media';
+            player.lifecycle = 'error';
+            await flushPromises();
+
+            expect(playsDirectly(strip)).toBe(false);
+        });
+
+        it('keeps playing it directly after a network error', async () => {
+            // The file is on this machine; a dropped read is worth retrying,
+            // not a reason to convert it for the rest of the session.
+            const { strip, player } = await mountDirect();
+
+            player.errorCode = 'network';
+            player.lifecycle = 'error';
+            await flushPromises();
+
+            expect(playsDirectly(strip)).toBe(true);
+        });
+    });
+
+    describe('a converted preview that fails to play', () => {
+        /** The player strip, with the lifecycle and reload SessionView reads off its ref. */
+        const reload = vi.fn();
+        const failingStrip = {
+            ...PLAYER_STRIP_STUB,
+            data: () => ({ lifecycle: 'playing' }),
+            methods: { reload },
+        };
+
+        /** The encoder's answer to the preview's own playlist. */
+        function playlistAnswers(status: number, body: unknown = {}) {
+            const fetchMock = globalThis.fetch as unknown as ReturnType<
+                typeof vi.fn
+            >;
+            const fallback = fetchMock.getMockImplementation() as (
+                input: unknown
+            ) => unknown;
+            fetchMock.mockImplementation((input: unknown) =>
+                String(input).includes('/preview/playlist.m3u8')
+                    ? Promise.resolve({
+                          ok: status < 400,
+                          status,
+                          json: async () => body,
+                      })
+                    : fallback(input)
+            );
+        }
+
+        async function failPlayback() {
+            const wrapper = shallowMount(SessionView, {
+                global: {
+                    stubs: {
+                        Teleport: true,
+                        Transition: true,
+                        RouterLink: true,
+                        SessionPlayerStrip: failingStrip,
+                        SessionTopline: false,
+                    },
+                },
+            });
+            await flushPromises();
+            const strip = wrapper.findComponent({ name: 'SessionPlayerStrip' });
+            (strip.vm as unknown as { lifecycle: string }).lifecycle = 'error';
+            await flushPromises();
+            return strip;
+        }
+
+        it('says why, and stops loading it, when the encoder cannot make it', async () => {
+            playlistAnswers(422, {
+                message: 'FFmpeg could not convert this file for the preview.',
+            });
+            const strip = await failPlayback();
+
+            expect(reload).not.toHaveBeenCalled();
+            expect(strip.props('previewNote')).toBe(
+                'Preview not available · FFmpeg could not convert this file for the preview.'
+            );
+        });
+
+        it('loads it again when the encoder still makes it', async () => {
+            playlistAnswers(200);
+            await failPlayback();
+
+            expect(reload).toHaveBeenCalledTimes(1);
         });
     });
 });
