@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    chapterLanguageOptions,
     compareRows,
     copyTimings,
     languageName,
@@ -176,5 +177,21 @@ describe('shortTime', () => {
         expect(shortTime(12.46)).toBe('0:12.5');
         expect(shortTime(62)).toBe('1:02.0');
         expect(shortTime(3723)).toBe('1:02:03.0');
+    });
+});
+
+describe('chapterLanguageOptions', () => {
+    it('offers the audio languages first, then others with chapters, then added ones', () => {
+        expect(
+            chapterLanguageOptions({ audio: ['fr', 'en'], withChapters: ['en', 'sw'], added: ['ny'], current: 'fr' })
+        ).toEqual(['fr', 'en', 'sw', 'ny']);
+    });
+
+    it('always offers the language open', () => {
+        expect(chapterLanguageOptions({ audio: [], withChapters: [], added: [], current: 'en' })).toEqual(['en']);
+    });
+
+    it('skips tracks that name no language', () => {
+        expect(chapterLanguageOptions({ audio: ['', 'fr'], withChapters: [], added: [], current: 'fr' })).toEqual(['fr']);
     });
 });

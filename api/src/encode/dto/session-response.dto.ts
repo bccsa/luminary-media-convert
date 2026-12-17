@@ -395,6 +395,16 @@ export class SessionStatusDto {
 
     @ApiPropertyOptional({
         description:
+            'Languages of the audio tracks the encode was submitted with, each once, in ' +
+            'config order. Present once encoding has been requested with languages set.',
+        example: ['en', 'fr'],
+        type: [String],
+    })
+    @Expose()
+    audioLanguages?: string[];
+
+    @ApiPropertyOptional({
+        description:
             "'edit' for a session that edits an existing video; absent for an encode.",
         enum: ['edit'],
     })

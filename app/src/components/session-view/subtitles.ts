@@ -120,6 +120,9 @@ export function compareRows(original: Segment[], translation: Segment[]): Compar
     return rows.sort((a, b) => a.inSec - b.inSec || (a.cue ? -1 : 1));
 }
 
+/** A language code as players and the API take it: `fr`, `pt-BR`. */
+export const LANGUAGE_CODE = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
+
 /** The name a language goes by in itself, e.g. "Français" for `fr`; the code when there is none. */
 export function languageName(code: string): string {
     try {
@@ -148,4 +151,19 @@ export function shortTime(sec: number): string {
     const m = Math.floor((t % 3600) / 60);
     const s = (t % 60).toFixed(1).padStart(4, '0');
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+/**
+ * The languages the chapter editor offers: the video's audio languages first,
+ * as its tracks list them, then any other language with chapters already, then
+ * ones added here. The language open is always among them.
+ */
+export function chapterLanguageOptions(opts: {
+    audio: readonly string[];
+    withChapters: readonly string[];
+    added: readonly string[];
+    current: string;
+}): string[] {
+    const all = [...opts.audio, ...opts.withChapters, ...opts.added, opts.current];
+    return [...new Set(all.filter((l) => !!l))];
 }

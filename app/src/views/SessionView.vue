@@ -34,6 +34,8 @@ import SessionPlayerStrip from '../components/session-view/SessionPlayerStrip.vu
 import AudioTracksPanel from '../components/session-view/AudioTracksPanel.vue';
 import VideoAnglesPanel from '../components/session-view/VideoAnglesPanel.vue';
 import SubtitlesPanel from '../components/session-view/SubtitlesPanel.vue';
+import ChapterLanguagePicker from '../components/session-view/ChapterLanguagePicker.vue';
+import { chapterLanguageOptions } from '../components/session-view/subtitles';
 import SubtitleTrack from '../components/session-view/SubtitleTrack.vue';
 import SessionTopline from '../components/session-view/SessionTopline.vue';
 import SessionTrimWorkspace from '../components/session-view/SessionTrimWorkspace.vue';
@@ -51,6 +53,7 @@ import {
     stopEncode,
     continueEncode,
     deleteSession,
+    getEncodedMedia,
 } from '../api';
 import {
     forgetSessionToken,
@@ -78,6 +81,7 @@ import {
 } from '../utils/trimTimeline';
 import type {
     AccelMode,
+    EncodedMedia,
     PipelinePhase,
     SegmentFormat,
     SessionStatusResponse,
@@ -1842,6 +1846,8 @@ watch(
     (id, prev) => {
         if (id !== prev && prev != null) {
             chapters.unload();
+            chapterMedia.value = null;
+            addedChapterLanguages.value = [];
             chaptersSaveError.value = null;
             editorSegments.value = [];
             stopFollowingCmsPending();
@@ -1863,6 +1869,78 @@ watch(
         }
     },
     { immediate: true }
+);
+
+/**
+ * The published video's audio tracks and chapter languages, for the chapter
+ * language picker. Read again whenever the master changes.
+ */
+const chapterMedia = ref<EncodedMedia | null>(null);
+/** Languages added in the picker that have no chapters saved yet. */
+const addedChapterLanguages = ref<string[]>([]);
+
+async function loadChapterMedia(): Promise<void> {
+    const id = sessionId.value;
+    const token = sessionToken.value;
+    if (!editsExistingVideo.value || !id || !token) return;
+    try {
+        const media = await getEncodedMedia(id, token);
+        if (sessionId.value === id) chapterMedia.value = media;
+    } catch {
+        // The picker still offers the languages it already knows.
+    }
+}
+
+/** The video's audio languages, as its tracks name them. */
+const chapterAudioLanguages = computed(
+    () =>
+        chapterMedia.value?.tracks.map((t) => t.language) ??
+        poller.audioLanguages.value ??
+        session.value?.audioLanguages ??
+        []
+);
+
+const chapterLanguages = computed(() =>
+    chapterLanguageOptions({
+        audio: chapterAudioLanguages.value,
+        withChapters: chapterMedia.value?.chapterLanguages ?? [],
+        added: addedChapterLanguages.value,
+        current: chapters.lang.value,
+    })
+);
+
+/** Opens the chapters in another language; unsaved edits stay as that language's draft. */
+async function onChapterLanguage(language: string) {
+    if (!chapterLanguages.value.includes(language)) {
+        addedChapterLanguages.value = [
+            ...addedChapterLanguages.value,
+            language,
+        ];
+    }
+    chaptersSaveError.value = null;
+    try {
+        await chapters.switchLanguage(language);
+    } catch (err) {
+        chaptersSaveError.value = errorMessage(err);
+    }
+}
+
+/**
+ * Players show the chapters whose code matches the audio's, so chapters left
+ * in a default language no track has would be shown to nobody in particular.
+ * Until something is written, the editor moves to the first audio language.
+ */
+watch(
+    [chapterAudioLanguages, () => chapters.isLoaded.value],
+    ([audio, loaded]) => {
+        const current = chapters.lang.value;
+        if (!loaded || audio.length === 0 || audio.includes(current)) return;
+        if (chapters.isDirty.value || chapters.segments.value.length > 0)
+            return;
+        if (addedChapterLanguages.value.includes(current)) return;
+        if (chapterMedia.value?.chapterLanguages.includes(current)) return;
+        void onChapterLanguage(audio[0]!);
+    }
 );
 
 async function onSaveChapters() {
@@ -1975,6 +2053,12 @@ const encodingAsideTab = ref<'progress' | 'chapters'>('progress');
  */
 const editsExistingVideo = computed(() => session.value?.mode === 'edit');
 
+watch(
+    [editsExistingVideo, () => sessionId.value, () => sessionToken.value],
+    () => void loadChapterMedia(),
+    { immediate: true }
+);
+
 /** Sub-tab within the aside panel of an edit session. */
 const editAsideTab = ref<'chapters' | 'tracks' | 'angles' | 'subtitles'>('chapters');
 const audioTracksPanelRef = ref<InstanceType<typeof AudioTracksPanel> | null>(
@@ -2064,6 +2148,7 @@ async function onMasterChanged(
     if (from !== 'subtitles') void subtitlesPanelRef.value?.load?.();
     const before = activePlaybackUrl.value;
     await refreshSession();
+    void loadChapterMedia();
     if (activePlaybackUrl.value === before) {
         sessionPlayerStripRef.value?.reload?.();
     }
@@ -3108,6 +3193,19 @@ onUnmounted(() => {
                                             down the page.
                                         -->
                                         <template #list-actions>
+                                            <ChapterLanguagePicker
+                                                v-if="canSaveChapters"
+                                                :languages="chapterLanguages"
+                                                :model-value="
+                                                    chapters.lang.value
+                                                "
+                                                :disabled="
+                                                    chapters.isSaving.value
+                                                "
+                                                @update:model-value="
+                                                    onChapterLanguage
+                                                "
+                                            />
                                             <!--
                                                 Clear All lives here rather than
                                                 in the timeline's controls,

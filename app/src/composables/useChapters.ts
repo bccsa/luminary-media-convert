@@ -18,17 +18,34 @@ interface StoredEntry {
     updatedAt: string;
 }
 
-function storageKey(sessionId: string): string {
+/**
+ * One draft per session and language. A draft from before languages could be
+ * chosen sits at the bare session key and names its language inside.
+ */
+function storageKey(sessionId: string, lang: string): string {
+    return `${STORAGE_KEY_PREFIX}${sessionId}:${lang}`;
+}
+
+function legacyKey(sessionId: string): string {
     return `${STORAGE_KEY_PREFIX}${sessionId}`;
 }
 
-function readLocal(sessionId: string): StoredEntry | null {
+function parseEntry(raw: string | null): StoredEntry | null {
+    if (!raw) return null;
     try {
-        const raw = localStorage.getItem(storageKey(sessionId));
-        if (!raw) return null;
         const entry = JSON.parse(raw) as StoredEntry;
-        if (!Array.isArray(entry?.segments)) return null;
-        return entry;
+        return Array.isArray(entry?.segments) ? entry : null;
+    } catch {
+        return null;
+    }
+}
+
+function readLocal(sessionId: string, lang: string): StoredEntry | null {
+    try {
+        const entry = parseEntry(localStorage.getItem(storageKey(sessionId, lang)));
+        if (entry) return entry;
+        const legacy = parseEntry(localStorage.getItem(legacyKey(sessionId)));
+        return legacy && (legacy.lang ?? 'en') === lang ? legacy : null;
     } catch {
         return null;
     }
@@ -36,15 +53,19 @@ function readLocal(sessionId: string): StoredEntry | null {
 
 function writeLocal(sessionId: string, entry: StoredEntry): void {
     try {
-        localStorage.setItem(storageKey(sessionId), JSON.stringify(entry));
+        localStorage.setItem(storageKey(sessionId, entry.lang), JSON.stringify(entry));
     } catch {
         // Quota / disabled storage — silently ignore (matches encode-config layoutStorage).
     }
 }
 
-function clearLocal(sessionId: string): void {
+function clearLocal(sessionId: string, lang: string): void {
     try {
-        localStorage.removeItem(storageKey(sessionId));
+        localStorage.removeItem(storageKey(sessionId, lang));
+        const legacy = parseEntry(localStorage.getItem(legacyKey(sessionId)));
+        if (legacy && (legacy.lang ?? 'en') === lang) {
+            localStorage.removeItem(legacyKey(sessionId));
+        }
     } catch {
         // ignore
     }
@@ -64,13 +85,24 @@ export function readChaptersVtt(text: string, duration: number): Segment[] {
         .sort((a, b) => a.inSec - b.inSec);
 }
 
-/** Remove persisted chapter draft for a session (e.g. after delete or from session list). */
+/** Remove a session's chapter drafts, in every language (e.g. after delete or from session list). */
 export function clearChapterDraftForSession(sessionId: string): void {
-    clearLocal(sessionId);
+    try {
+        const keys: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key === legacyKey(sessionId) || key?.startsWith(`${legacyKey(sessionId)}:`)) {
+                keys.push(key);
+            }
+        }
+        for (const key of keys) localStorage.removeItem(key);
+    } catch {
+        // ignore
+    }
 }
 
 export interface UseChaptersOptions {
-    /** Default 'en'. */
+    /** The language opened first. Default 'en'; {@link switchLanguage} changes it. */
     lang?: string;
     /**
      * Getter for the session's bearer token. Called fresh on every API call —
@@ -95,12 +127,13 @@ export interface UseChaptersOptions {
  * Owns chapter editing state for a single session, with localStorage as the
  * dirty buffer and S3 (via the local API) as the canonical store.
  *
- * Load priority (v1): if localStorage has an entry for the session, the editor
- * opens with those segments + isDirty=true. Only `saveRemote` (success) or
+ * Load priority (v1): if localStorage has an entry for the session and
+ * language, the editor opens with those segments + isDirty=true. Only `saveRemote` (success) or
  * `discardLocal` clears the dirty state.
  */
 export function useChapters(opts: UseChaptersOptions) {
-    const lang = opts.lang ?? 'en';
+    /** The language being edited: each has a file, and a draft, of its own. */
+    const lang = ref(opts.lang ?? 'en');
     const autosaveMs = opts.autosaveMs ?? AUTOSAVE_DEBOUNCE_MS;
     const getSessionToken = opts.getSessionToken;
 
@@ -125,29 +158,39 @@ export function useChapters(opts: UseChaptersOptions) {
         ?? ((sessionId: string, l: string, vtt: string, token: string) =>
             putChapters(sessionId, l, vtt, token));
 
+    /**
+     * Lets edits autosave again once what a load seeded has settled. Only the
+     * latest load may: one overtaken by another (a language switched to as
+     * the first was read) would otherwise lift the guard mid-way through it.
+     */
+    function resumeAutosave(epoch: number): void {
+        queueMicrotask(() => {
+            if (epoch === loadEpoch) suppressAutosave = false;
+        });
+    }
+
     async function load(sessionId: string): Promise<void> {
         const epoch = ++loadEpoch;
         activeSessionId = sessionId;
         loadError.value = null;
         suppressAutosave = true;
+        const language = lang.value;
 
-        const local = readLocal(sessionId);
+        const local = readLocal(sessionId, language);
         if (local) {
             if (epoch !== loadEpoch || activeSessionId !== sessionId) return;
             segments.value = local.segments;
             isDirty.value = true;
             isLoaded.value = true;
             loadedSessionId.value = sessionId;
-            queueMicrotask(() => {
-                suppressAutosave = false;
-            });
+            resumeAutosave(epoch);
             return;
         }
 
         try {
             const token = await getSessionToken();
             if (epoch !== loadEpoch || activeSessionId !== sessionId) return;
-            const remote = await fetchRemote(sessionId, lang, token);
+            const remote = await fetchRemote(sessionId, language, token);
             if (epoch !== loadEpoch || activeSessionId !== sessionId) return;
             segments.value = remote?.vtt ? parseVtt(remote.vtt) : [];
             isDirty.value = false;
@@ -159,9 +202,7 @@ export function useChapters(opts: UseChaptersOptions) {
             if (epoch === loadEpoch) {
                 isLoaded.value = true;
                 loadedSessionId.value = sessionId;
-                queueMicrotask(() => {
-                    suppressAutosave = false;
-                });
+                resumeAutosave(epoch);
             }
         }
     }
@@ -169,7 +210,7 @@ export function useChapters(opts: UseChaptersOptions) {
     function saveLocal(): void {
         if (!activeSessionId) return;
         writeLocal(activeSessionId, {
-            lang,
+            lang: lang.value,
             segments: segments.value,
             updatedAt: new Date().toISOString(),
         });
@@ -183,14 +224,19 @@ export function useChapters(opts: UseChaptersOptions) {
      */
     async function saveRemote(): Promise<ChaptersSaveResult> {
         if (!activeSessionId) return {};
+        const sessionId = activeSessionId;
+        const language = lang.value;
         isSaving.value = true;
         try {
             const vtt = exportChaptersVtt(segments.value);
             const token = await getSessionToken();
-            const result = await saveRemoteImpl(activeSessionId, lang, vtt, token);
+            const result = await saveRemoteImpl(sessionId, language, vtt, token);
+            // An autosave still pending for what was just saved would bring
+            // the draft back; one for edits made since is kept.
+            if (exportChaptersVtt(segments.value) === vtt) cancelAutosave();
             isDirty.value = false;
             lastSavedAt.value = new Date();
-            clearLocal(activeSessionId);
+            clearLocal(sessionId, language);
             return result || {};
         } finally {
             isSaving.value = false;
@@ -199,11 +245,11 @@ export function useChapters(opts: UseChaptersOptions) {
 
     async function discardLocal(): Promise<void> {
         if (!activeSessionId) return;
-        clearLocal(activeSessionId);
+        clearLocal(activeSessionId, lang.value);
         suppressAutosave = true;
         try {
             const token = await getSessionToken();
-            const remote = await fetchRemote(activeSessionId, lang, token);
+            const remote = await fetchRemote(activeSessionId, lang.value, token);
             segments.value = remote?.vtt ? parseVtt(remote.vtt) : [];
             isDirty.value = false;
         } finally {
@@ -211,14 +257,42 @@ export function useChapters(opts: UseChaptersOptions) {
         }
     }
 
-    function unload(): void {
-        loadEpoch++;
-        suppressAutosave = false;
+    function cancelAutosave(): void {
         if (debounceTimer) {
             clearTimeout(debounceTimer);
             debounceTimer = null;
         }
+    }
+
+    /**
+     * Opens another language. Edits not yet saved in the one left are written
+     * to its draft first, so they are there on coming back.
+     *
+     * `isLoaded` stays true throughout: the list is replaced, not reloaded, so
+     * whatever follows a fresh load (seeding chapters from the timeline) does
+     * not run against the language just left.
+     */
+    async function switchLanguage(next: string): Promise<void> {
+        if (next === lang.value) return;
+        if (debounceTimer) {
+            cancelAutosave();
+            saveLocal();
+        }
+        lang.value = next;
+        if (!activeSessionId) return;
+        // Emptied until the language is read; that is no edit of it.
+        suppressAutosave = true;
+        segments.value = [];
+        isDirty.value = false;
+        await load(activeSessionId);
+    }
+
+    function unload(): void {
+        loadEpoch++;
+        suppressAutosave = false;
+        cancelAutosave();
         activeSessionId = null;
+        lang.value = opts.lang ?? 'en';
         segments.value = [];
         isDirty.value = false;
         isSaving.value = false;
@@ -246,6 +320,7 @@ export function useChapters(opts: UseChaptersOptions) {
     );
 
     return {
+        lang,
         segments,
         isDirty,
         isSaving,
@@ -256,6 +331,7 @@ export function useChapters(opts: UseChaptersOptions) {
         load,
         saveRemote,
         discardLocal,
+        switchLanguage,
         unload,
     };
 }
