@@ -1730,6 +1730,39 @@ describe('EncodeController', () => {
                 );
             });
 
+            it('leaves a sliver out of a quick cut instead of re-encoding everything', async () => {
+                const config = quickConfig();
+                config.trimSegments = [
+                    { inSec: 5, outSec: 30 },
+                    { inSec: 59.7, outSec: 60 },
+                ];
+                const session = uploadedSessionWith(makeCopyableProbeResult());
+
+                await controller.startEncode(session, config, makeRequest());
+
+                expect(config.trimSegments).toEqual([{ inSec: 5, outSec: 30 }]);
+                expect(previewService.setTrimSegments).toHaveBeenCalledWith(
+                    expect.any(String),
+                    [{ inSec: 5, outSec: 30 }]
+                );
+            });
+
+            it('keeps a short range in a re-encoded trim, which cuts it exactly', async () => {
+                const config = makeEncodeConfig();
+                config.trimSegments = [
+                    { inSec: 5, outSec: 30 },
+                    { inSec: 59.7, outSec: 60 },
+                ];
+
+                await controller.startEncode(
+                    uploadedSessionWith(makeCopyableProbeResult()),
+                    config,
+                    makeRequest()
+                );
+
+                expect(config.trimSegments).toHaveLength(2);
+            });
+
             it('accepts a trim with nothing copied — the sample-accurate path', async () => {
                 const config = makeEncodeConfig();
                 config.trimSegments = TRIMS;
