@@ -1515,6 +1515,61 @@ describe('ThumbnailService', () => {
             ]);
         });
 
+        it("packs another angle's strip from its own track into its own folder", async () => {
+            const passes: string[][] = [];
+            mockFfmpeg({
+                thumbs: 12,
+                sprites: 1,
+                onPass: (args) => {
+                    passes.push(args);
+                    capturePackList(args);
+                },
+            });
+
+            const result = await svc.packAngleForDelivery({
+                sessionId: SID,
+                inputPath: '/tmp/source.mkv',
+                outputDir,
+                sourceDuration: 60,
+                track: { index: 2, width: 640, height: 360 },
+                groupId: 'Side',
+            });
+
+            expect(result).toEqual({
+                vttRelativePath: 'thumbnails/Side/thumbnails.vtt',
+                trackIndex: 2,
+            });
+            // Sampled from the angle's track, not the default one.
+            expect(passes[0]).toContain('0:v:2');
+            expect(
+                readFileSync(
+                    join(outThumbDir(), 'Side', 'thumbnails.vtt'),
+                    'utf-8'
+                )
+            ).toContain('sprite_001.webp#xywh=');
+            expect(packed()).toHaveLength(12);
+            // The frames sampled for it are not kept.
+            expect(
+                existsSync(join(workDir, SID, 'angle-thumbnails', '2'))
+            ).toBe(false);
+        });
+
+        it('ships no strip for an angle whose sampling stops short', async () => {
+            mockFfmpeg({ thumbs: 3, sprites: 1 });
+
+            const result = await svc.packAngleForDelivery({
+                sessionId: SID,
+                inputPath: '/tmp/source.mkv',
+                outputDir,
+                sourceDuration: 60,
+                track: { index: 2, width: 640, height: 360 },
+                groupId: 'Side',
+            });
+
+            expect(result).toBeNull();
+            expect(existsSync(join(outThumbDir(), 'Side'))).toBe(false);
+        });
+
         it('decodes nothing from the source', async () => {
             // The whole point of sampling at ingest: a trimmed encode costs no
             // second pass over the original file.
