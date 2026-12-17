@@ -20,7 +20,7 @@ import { RecoveryLadder } from '../drivers/RecoveryLadder';
 import type { LivePlaylistSource } from '../serve/livePlaylistUri';
 import { ChunkPrefetcher } from './chunkWarming';
 import { initialBandwidth, persistBandwidth } from './hlsBandwidth';
-import { createLuminaryLoader, loadPolicyConfig } from './hlsLoaders';
+import { SegmentOutage, createLuminaryLoader, loadPolicyConfig } from './hlsLoaders';
 import { HlsStallSignals } from './hlsStallSignals';
 import type {
     HlsEngine,
@@ -167,6 +167,8 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
     private destroyed = false;
     private baseConfig: HlsJsConfig | null = null;
     private configKey = '';
+    /** The main engine's failing segments, which its loader reports: see {@link config}. */
+    private segmentOutage: SegmentOutage | null = null;
     /** A warm handover under way: see {@link loadWarm}. */
     private warm: WarmHandover | null = null;
 
@@ -208,12 +210,27 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
             undefined,
             dataSaver
         );
+        // hls.js keeps a failing segment non-fatal for as long as it retries; past the window the
+        // outage is a failure, and the ladder takes it to the error the viewer can retry from.
+        const outage = (this.segmentOutage = new SegmentOutage(() =>
+            this.ladder.note(
+                {
+                    category: 'network',
+                    fatal: true,
+                    detail: 'Segments could not be loaded',
+                },
+                'wedged'
+            )
+        ));
         this.baseConfig = {
             ...loadPolicyConfig(),
-            loader: createLuminaryLoader({
-                keyBytes: () => this.keyBytes,
-                liveSource: () => this.options.liveSource,
-            }),
+            loader: createLuminaryLoader(
+                {
+                    keyBytes: () => this.keyBytes,
+                    liveSource: () => this.options.liveSource,
+                },
+                outage
+            ),
             // v10's default caps the ladder to the element's size and drops it on FPS loss; the v8
             // build capped by size × device pixel ratio and never on FPS, so match that explicitly.
             capLevelToPlayerSize: false,
@@ -255,16 +272,20 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
         const key = playing.keyHex ? keyBytes(playing.keyHex) : null;
         const startAt = this.getCurrentTime() + BRIDGE_LEAD;
         let warm: WarmHandover;
+        const bridgeOutage = new SegmentOutage();
         try {
             const bridge = (this.options.createSoundBridge ?? createSoundBridge)(
                 playing.url,
                 {
                     ...this.config(),
                     // The bridge plays the outgoing source, whose key the next one may not share.
-                    loader: createLuminaryLoader({
-                        keyBytes: () => key,
-                        liveSource: () => this.options.liveSource,
-                    }),
+                    loader: createLuminaryLoader(
+                        {
+                            keyBytes: () => key,
+                            liveSource: () => this.options.liveSource,
+                        },
+                        bridgeOutage
+                    ),
                 },
                 startAt
             );
@@ -892,6 +913,7 @@ export class HlsJsVideoAdapter implements PlayerAdapter {
                 this.lastProgressTime = currentTime;
                 // Real forward progress: whatever went wrong is behind us.
                 this.ladder.notePlaybackHealthy();
+                this.segmentOutage?.recovered();
             }
             this.stallSignals.noteTime(currentTime);
             this.emit('timeupdate', { currentTime });

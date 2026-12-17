@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hls } from '@videojs/hlsjs-video';
-import { BYTE_RANGE_TTFB_MS, createLuminaryLoader, loadPolicyConfig } from '../src/adapter/hlsLoaders';
+import {
+    BYTE_RANGE_TTFB_MS,
+    SEGMENT_RETRY_CEILING,
+    SEGMENT_RETRY_MAX_DELAY_MS,
+    SEGMENT_RETRY_MIN_GAP_MS,
+    SEGMENT_RETRY_WINDOW_MS,
+    SegmentOutage,
+    createLuminaryLoader,
+    loadPolicyConfig,
+    shouldRetrySegment,
+} from '../src/adapter/hlsLoaders';
 import type { LoaderCallbacks, LoaderContext } from '../src/adapter/hlsTypes';
 
 const KEY = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
@@ -136,11 +146,139 @@ describe('load policy', () => {
         expect(policy.maxTimeToFirstByteMs).toBeGreaterThanOrEqual(BYTE_RANGE_TTFB_MS);
     });
 
-    it('keeps hls.js\'s retry behaviour', () => {
+    it('keeps hls.js\'s load and timeout limits', () => {
         const base = Hls.DefaultConfig.fragLoadPolicy.default;
         const policy = loadPolicyConfig().fragLoadPolicy!.default;
         expect(policy.maxLoadTimeMs).toBe(base.maxLoadTimeMs);
-        expect(policy.errorRetry).toEqual(base.errorRetry);
         expect(policy.timeoutRetry).toEqual(base.timeoutRetry);
+    });
+
+    it('leaves ending a lasting outage to the player, never waiting longer than the cap', () => {
+        const retry = loadPolicyConfig().fragLoadPolicy!.default.errorRetry!;
+        expect(retry.maxRetryDelayMs).toBe(SEGMENT_RETRY_MAX_DELAY_MS);
+        expect(retry.maxNumRetry).toBe(SEGMENT_RETRY_CEILING);
+        // Even back to back, the loader's gap keeps the ceiling out of reach within the window.
+        expect(SEGMENT_RETRY_CEILING * SEGMENT_RETRY_MIN_GAP_MS).toBeGreaterThan(SEGMENT_RETRY_WINDOW_MS);
+        expect(retry.shouldRetry).toBe(shouldRetrySegment);
+    });
+});
+
+describe('shouldRetrySegment', () => {
+    const config = { maxNumRetry: 3 };
+
+    it('retries a missing segment, a dropped connection, a server error and a timeout', () => {
+        expect(shouldRetrySegment(config, 0, false, { code: 404 })).toBe(true);
+        expect(shouldRetrySegment(config, 0, false, { code: 0 })).toBe(true);
+        expect(shouldRetrySegment(config, 0, false, { code: 503 })).toBe(true);
+        expect(shouldRetrySegment(config, 0, true, undefined)).toBe(true);
+    });
+
+    it('gives up on refused access, on a failure that is not a load, and at the ceiling', () => {
+        expect(shouldRetrySegment(config, 0, false, { code: 401 })).toBe(false);
+        expect(shouldRetrySegment(config, 0, false, { code: 403 })).toBe(false);
+        expect(shouldRetrySegment(config, 0, false, undefined)).toBe(false);
+        expect(shouldRetrySegment(config, 3, false, { code: 404 })).toBe(false);
+        expect(shouldRetrySegment(null, 0, false, { code: 404 })).toBe(false);
+    });
+});
+
+describe('SegmentOutage', () => {
+    let clock = 0;
+    const outage = (onLasting = vi.fn()) => new SegmentOutage(onLasting, () => clock);
+
+    it('reports once it has lasted the window, and with every failure after', () => {
+        clock = 0;
+        const onLasting = vi.fn();
+        const run = outage(onLasting);
+        run.failed('seg_10.ts');
+        clock = SEGMENT_RETRY_WINDOW_MS - 1;
+        run.failed('seg_10.ts');
+        expect(onLasting).not.toHaveBeenCalled();
+        clock = SEGMENT_RETRY_WINDOW_MS;
+        run.failed('seg_10.ts');
+        clock += 4_000;
+        run.failed('seg_10.ts');
+        expect(onLasting).toHaveBeenCalledTimes(2);
+    });
+
+    it('starts over once playback moves again, not when a segment arrives', () => {
+        clock = 0;
+        const onLasting = vi.fn();
+        const run = outage(onLasting);
+        run.failed('seg_10.ts');
+        clock = SEGMENT_RETRY_WINDOW_MS;
+        // A rebuilt engine loads again the segment it was already playing.
+        run.loaded('seg_9.ts');
+        run.failed('seg_10.ts');
+        expect(onLasting).toHaveBeenCalledOnce();
+
+        run.recovered();
+        run.failed('seg_11.ts');
+        expect(onLasting).toHaveBeenCalledOnce();
+    });
+
+    it('holds back a segment that failed less than the gap ago, and only that one', () => {
+        clock = 0;
+        const run = outage();
+        run.failed('seg_10.ts');
+        clock = 300;
+        expect(run.holdFor('seg_10.ts')).toBe(SEGMENT_RETRY_MIN_GAP_MS - 300);
+        expect(run.holdFor('seg_11.ts')).toBe(0);
+        clock = SEGMENT_RETRY_MIN_GAP_MS;
+        expect(run.holdFor('seg_10.ts')).toBe(0);
+    });
+});
+
+describe('segment loads', () => {
+    const fragCtx = (url: string) => ({ url, frag: {} }) as unknown as LoaderContext;
+
+    function buildWith(outage: SegmentOutage) {
+        const Loader = createLuminaryLoader({ keyBytes: () => KEY, liveSource: () => undefined }, outage);
+        return new Loader(Hls.DefaultConfig as never);
+    }
+
+    it('tells the outage of each failure and success', () => {
+        const base = vi.spyOn(Hls.DefaultConfig.loader.prototype, 'load');
+        const run = new SegmentOutage();
+        const failed = vi.spyOn(run, 'failed');
+        const loaded = vi.spyOn(run, 'loaded');
+
+        base.mockImplementationOnce((_c, _cfg, cb) => cb.onError({ code: 404, text: '' }, _c, null, {} as never));
+        buildWith(run).load(fragCtx('seg_10.ts'), loaderConfig(), callbacks());
+        expect(failed).toHaveBeenCalledWith('seg_10.ts');
+
+        base.mockImplementationOnce((_c, _cfg, cb) => cb.onSuccess({ url: 'seg_11.ts', data: '' }, {} as never, _c, null));
+        buildWith(run).load(fragCtx('seg_11.ts'), loaderConfig(), callbacks());
+        expect(loaded).toHaveBeenCalledWith('seg_11.ts');
+    });
+
+    it('sends a held request once the gap has passed, and drops it when aborted', () => {
+        vi.useFakeTimers();
+        try {
+            const base = vi.spyOn(Hls.DefaultConfig.loader.prototype, 'load').mockImplementation(() => {});
+            const run = new SegmentOutage();
+            vi.spyOn(run, 'holdFor').mockReturnValue(600);
+
+            buildWith(run).load(fragCtx('seg_10.ts'), loaderConfig(), callbacks());
+            expect(base).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(600);
+            expect(base).toHaveBeenCalledOnce();
+
+            const aborted = buildWith(run);
+            aborted.load(fragCtx('seg_10.ts'), loaderConfig(), callbacks());
+            aborted.abort();
+            vi.advanceTimersByTime(600);
+            expect(base).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('leaves playlists and keys alone', () => {
+        const base = vi.spyOn(Hls.DefaultConfig.loader.prototype, 'load').mockImplementation(() => {});
+        const run = new SegmentOutage();
+        vi.spyOn(run, 'holdFor').mockReturnValue(600);
+        buildWith(run).load(ctx('media.m3u8'), loaderConfig(), callbacks());
+        expect(base).toHaveBeenCalledOnce();
     });
 });
