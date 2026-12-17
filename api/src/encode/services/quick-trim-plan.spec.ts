@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+    dropSlivers,
     planQuickTrim,
     isQuickTrimRejection,
     estimateSegmentsForPart,
@@ -724,5 +725,34 @@ describe('planQuickTrim — streams that reorder at start', () => {
         const a = plan([flagged], [{ inSec: 20.4, outSec: 40 }]).streams[0];
         const b = plan([plain], [{ inSec: 20.4, outSec: 40 }]).streams[0];
         expect(a.parts).toEqual(b.parts);
+    });
+});
+
+describe('dropSlivers', () => {
+    it('leaves out a range under the minimum when another range remains', () => {
+        // The shape from a real 2h20 recording: the edit left the last
+        // 345 ms behind, and that alone re-encoded the whole file.
+        const kept = { inSec: 120, outSec: 8000 };
+        const sliver = { inSec: 8420.289, outSec: 8420.634 };
+        expect(dropSlivers([kept, sliver])).toEqual({
+            kept: [kept],
+            dropped: [sliver],
+        });
+    });
+
+    it('keeps a range of exactly the minimum', () => {
+        const ranges = [
+            { inSec: 0, outSec: 10 },
+            { inSec: 20, outSec: 20 + MIN_BRIDGED_RANGE_SECONDS },
+        ];
+        expect(dropSlivers(ranges)).toEqual({ kept: ranges, dropped: [] });
+    });
+
+    it('drops nothing when every range is a sliver, so the plan still rejects', () => {
+        const ranges = [
+            { inSec: 1, outSec: 1.2 },
+            { inSec: 5, outSec: 5.3 },
+        ];
+        expect(dropSlivers(ranges)).toEqual({ kept: ranges, dropped: [] });
     });
 });
