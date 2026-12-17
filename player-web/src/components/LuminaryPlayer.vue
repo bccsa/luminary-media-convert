@@ -262,8 +262,9 @@ const errorText = computed(() => {
     return key ? msg.value[key] : msg.value.errorGeneric;
 });
 
+/** Loads the source again where it failed, playing on if it was playing. */
 function retry(): void {
-    void loadSource(props.source);
+    void loadSource({ ...props.source, preservePosition: true });
 }
 
 defineExpose({ controller, state, enterFullscreen, exitFullscreen, seek, play, pause });
