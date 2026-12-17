@@ -1,19 +1,24 @@
 <script setup lang="ts">
 /**
- * A translation beside its original, line by line in time order: what the
- * original says, and the translation's words to edit. A line of the original
- * no translation covers yet has an empty field; typing in it starts the
- * translation's line on the original's timing. A row's time plays from there,
- * and the row the player is in is marked.
+ * A translation beside its original, entry by entry in time order — subtitle
+ * lines, chapter titles: what the original says, and the translation's words
+ * to edit. An entry of the original no translation covers yet has an empty
+ * field; typing in it starts the translation's entry on the original's timing.
+ * A row's time plays from there, and the row the player is in is marked.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { createSegmentId, type Segment } from '../segment-editor';
-import { compareRows, shortTime, type CompareRow } from './subtitles';
+import { compareRows, type CompareRow } from './translation';
+import { shortTime } from '../../utils/format';
 import { stepBetweenFields } from '../../utils/fieldWalk';
 
 const props = defineProps<{
     original: Segment[];
     translationName: string;
+    /** What an empty field asks for. */
+    placeholder?: string;
+    /** Shown when neither side has anything yet. */
+    emptyText?: string;
     getCurrentTime?: () => number;
     onSeek?: (seconds: number) => void;
 }>();
@@ -36,7 +41,7 @@ const root = ref<HTMLElement | null>(null);
 
 /** Up and Down walk the translations, as they walk the chapter titles. */
 function onWordsKeydown(e: KeyboardEvent): void {
-    stepBetweenFields(e, Array.from(root.value?.querySelectorAll<HTMLTextAreaElement>('.subtitle-words') ?? []));
+    stepBetweenFields(e, Array.from(root.value?.querySelectorAll<HTMLTextAreaElement>('.translation-words') ?? []));
 }
 
 function write(row: CompareRow, words: string): void {
@@ -64,11 +69,11 @@ async function nextToTranslate(): Promise<void> {
 </script>
 
 <template>
-    <div ref="root" class="flex min-h-0 flex-1 flex-col" data-test="subtitleCompare">
+    <div ref="root" class="flex min-h-0 flex-1 flex-col" data-test="translationCompare">
         <div class="flex shrink-0 items-center gap-3 border-b border-sky-100 pb-3 dark:border-sky-400/10">
             <div
                 role="progressbar"
-                aria-label="Lines translated"
+                aria-label="Translated"
                 aria-valuemin="0"
                 :aria-valuemax="rows.length"
                 :aria-valuenow="done"
@@ -99,7 +104,7 @@ async function nextToTranslate(): Promise<void> {
                 class="grid grid-cols-[4rem_minmax(0,1fr)_minmax(0,1fr)] items-start gap-4 rounded-lg px-2 py-3"
                 :class="playing(row) ? 'bg-sky-50 dark:bg-sky-400/10' : 'border-b border-slate-100 dark:border-slate-800'"
                 :aria-current="playing(row) ? 'true' : undefined"
-                data-test="subtitleCompareRow"
+                data-test="translationCompareRow"
             >
                 <button
                     type="button"
@@ -120,22 +125,22 @@ async function nextToTranslate(): Promise<void> {
                     ref="fields"
                     :value="row.cue?.label ?? ''"
                     rows="2"
-                    placeholder="Translate this line"
-                    class="subtitle-words w-full resize-y rounded-md px-2.5 py-1.5 text-sm leading-snug text-zinc-900 outline-none focus:border-solid focus:border-sky-600 dark:text-slate-200 dark:focus:border-sky-400"
+                    :placeholder="placeholder ?? 'Translate this line'"
+                    class="translation-words w-full resize-y rounded-md px-2.5 py-1.5 text-sm leading-snug text-zinc-900 outline-none focus:border-solid focus:border-sky-600 dark:text-slate-200 dark:focus:border-sky-400"
                     :class="
                         row.cue?.label?.trim()
                             ? 'border border-slate-200 bg-white dark:border-slate-700 dark:bg-[#0c1222]'
                             : 'border border-dashed border-slate-400 bg-slate-50 dark:border-slate-600 dark:bg-[#0c1222]'
                     "
                     :aria-label="`${translationName} at ${shortTime(row.inSec)}`"
-                    data-test="subtitleCompareWords"
+                    data-test="translationCompareWords"
                     @keydown="onWordsKeydown"
                     @input="write(row, ($event.target as HTMLTextAreaElement).value)"
                 ></textarea>
             </li>
         </ol>
         <p v-if="rows.length === 0" class="m-0 py-6 text-center text-sm text-slate-500 dark:text-slate-400">
-            Neither language has lines yet.
+            {{ emptyText ?? 'Neither language has lines yet.' }}
         </p>
     </div>
 </template>

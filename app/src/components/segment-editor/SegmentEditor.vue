@@ -3406,6 +3406,10 @@ const splitRowFrame = computed(() =>
                 >
                     <slot name="list-actions" />
                 </div>
+                <!-- A full row under the heading, for what the list is of — the language, for the app. -->
+                <div v-if="$slots['list-subheader']" class="basis-full">
+                    <slot name="list-subheader" />
+                </div>
             </div>
             <p
                 v-else-if="
@@ -3416,8 +3420,15 @@ const splitRowFrame = computed(() =>
             >
                 {{ mode === 'chapters' ? 'Chapter list' : 'Subtitle cues' }}
             </p>
+            <!-- In place of the rows: another view of the same list, from the host. -->
             <div
-                v-if="segments.length > 0"
+                v-if="$slots['list-body']"
+                class="se-list-body flex min-h-0 flex-1 flex-col"
+            >
+                <slot name="list-body" />
+            </div>
+            <div
+                v-else-if="segments.length > 0"
                 class="se-list flex flex-col overflow-y-auto"
                 :class="listFrame"
             >
