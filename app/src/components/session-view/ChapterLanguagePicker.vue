@@ -2,23 +2,24 @@
 /**
  * The language the chapters are written in. Each language has a chapter file
  * of its own, and players show the one whose code matches the audio's, so the
- * video's audio languages are offered first. Another can be added by its
- * code, suggested from the codes audio tracks are given.
+ * video's audio languages are offered first. Another is added right here by
+ * its code, suggested from the codes audio tracks are given.
  */
 import { computed, nextTick, ref } from 'vue';
 import { LANGUAGE_OPTIONS } from '@luminary-media-converter/encode-config';
-import { LANGUAGE_CODE, languageName } from './subtitles';
+import LanguagePills from './LanguagePills.vue';
+import { LANGUAGE_CODE } from './languages';
 
-const props = defineProps<{
+defineProps<{
     /** The languages to offer, in order. */
     languages: string[];
     modelValue: string;
+    /** Languages with edits not saved yet. */
+    unsaved?: string[];
     disabled?: boolean;
 }>();
 
 const emit = defineEmits<{ 'update:modelValue': [language: string] }>();
-
-const ADD = '__add__';
 
 const adding = ref(false);
 const code = ref('');
@@ -32,14 +33,7 @@ const codeError = computed(() => {
         : 'Two or three letters, e.g. fre, or pt-BR';
 });
 
-async function onSelect(event: Event): Promise<void> {
-    const select = event.target as HTMLSelectElement;
-    if (select.value !== ADD) {
-        emit('update:modelValue', select.value);
-        return;
-    }
-    // The select goes back to the language still open until one is added.
-    select.value = props.modelValue;
+async function openAdd(): Promise<void> {
     code.value = '';
     adding.value = true;
     await nextTick();
@@ -55,57 +49,58 @@ function add(): void {
 </script>
 
 <template>
-    <form
-        v-if="adding"
-        class="contents"
-        data-test="addChapterLanguageForm"
-        @submit.prevent="add"
-        @keydown.escape="adding = false"
-    >
-        <input
-            ref="codeInput"
-            v-model="code"
-            type="text"
-            list="chapter-language-codes"
-            placeholder="fre"
-            aria-label="Language code"
-            class="playback-slot-select w-20"
-            :title="codeError ?? 'A language code, e.g. fre, or pt-BR'"
-            data-test="newChapterLanguage"
-        />
-        <datalist id="chapter-language-codes">
-            <option v-for="[c, name] in LANGUAGE_OPTIONS" :key="c" :value="c">
-                {{ name }}
-            </option>
-        </datalist>
-        <button
-            type="submit"
-            class="chapter-toolbar-muted"
-            :disabled="!code.trim() || !!codeError"
-        >
-            Add
-        </button>
-        <button
-            type="button"
-            class="chapter-toolbar-muted"
-            @click="adding = false"
-        >
-            Cancel
-        </button>
-    </form>
-    <select
-        v-else
-        :value="modelValue"
+    <LanguagePills
+        :languages="languages"
+        :model-value="modelValue"
+        :unsaved="unsaved"
         :disabled="disabled"
-        aria-label="Chapter language"
-        title="The language these chapters are in · players show the one matching the audio"
-        class="playback-slot-select"
-        data-test="chapterLanguage"
-        @change="onSelect"
+        :hide-add="adding"
+        @update:model-value="emit('update:modelValue', $event)"
+        @add="openAdd"
     >
-        <option v-for="l in languages" :key="l" :value="l">
-            {{ languageName(l) }} ({{ l }})
-        </option>
-        <option :value="ADD">+ Add a language…</option>
-    </select>
+        <template #end>
+            <form
+                v-if="adding"
+                class="flex items-center gap-1.5"
+                data-test="addChapterLanguageForm"
+                @submit.prevent="add"
+                @keydown.escape="adding = false"
+            >
+                <input
+                    ref="codeInput"
+                    v-model="code"
+                    type="text"
+                    list="chapter-language-codes"
+                    placeholder="fre"
+                    aria-label="Language code"
+                    class="h-7 w-24 rounded-full border border-sky-300 bg-white px-2.5 text-xs text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500/25 dark:border-sky-400/30 dark:bg-slate-800 dark:text-slate-100"
+                    :title="codeError ?? 'A language code, e.g. fre, or pt-BR'"
+                    data-test="newChapterLanguage"
+                />
+                <datalist id="chapter-language-codes">
+                    <option
+                        v-for="[c, name] in LANGUAGE_OPTIONS"
+                        :key="c"
+                        :value="c"
+                    >
+                        {{ name }}
+                    </option>
+                </datalist>
+                <button
+                    type="submit"
+                    class="chapter-toolbar-muted h-7 rounded-full! px-3"
+                    :disabled="!code.trim() || !!codeError"
+                >
+                    Add
+                </button>
+                <button
+                    type="button"
+                    class="chapter-toolbar-muted h-7 rounded-full! px-3"
+                    @click="adding = false"
+                >
+                    Cancel
+                </button>
+            </form>
+        </template>
+    </LanguagePills>
 </template>

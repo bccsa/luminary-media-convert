@@ -71,3 +71,12 @@ export function formatRelative(
     }
     return formatDateTime(dateStr, fallback);
 }
+
+/** A time as a list of timed lines shows it: `0:12.5`, `1:02:03.0`. */
+export function shortTime(sec: number): string {
+    const t = Math.max(0, Math.round(sec * 10) / 10);
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s = (t % 60).toFixed(1).padStart(4, '0');
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}

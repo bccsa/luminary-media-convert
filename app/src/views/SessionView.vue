@@ -22,6 +22,7 @@ import type { PlayerSource } from '@luminary-media-converter/player-core';
 import {
     useChapters,
     clearChapterDraftForSession,
+    hasChapterDraft,
     readChaptersVtt,
 } from '../composables/useChapters';
 import FileDropZone from '../components/FileDropZone.vue';
@@ -35,7 +36,8 @@ import AudioTracksPanel from '../components/session-view/AudioTracksPanel.vue';
 import VideoAnglesPanel from '../components/session-view/VideoAnglesPanel.vue';
 import SubtitlesPanel from '../components/session-view/SubtitlesPanel.vue';
 import ChapterLanguagePicker from '../components/session-view/ChapterLanguagePicker.vue';
-import { chapterLanguageOptions } from '../components/session-view/subtitles';
+import ChapterTranslate from '../components/session-view/ChapterTranslate.vue';
+import { languageOptions } from '../components/session-view/languages';
 import SubtitleTrack from '../components/session-view/SubtitleTrack.vue';
 import SessionTopline from '../components/session-view/SessionTopline.vue';
 import SessionTrimWorkspace from '../components/session-view/SessionTrimWorkspace.vue';
@@ -1848,6 +1850,7 @@ watch(
             chapters.unload();
             chapterMedia.value = null;
             addedChapterLanguages.value = [];
+            chapterView.value = 'edit';
             chaptersSaveError.value = null;
             editorSegments.value = [];
             stopFollowingCmsPending();
@@ -1876,6 +1879,8 @@ watch(
  * language picker. Read again whenever the master changes.
  */
 const chapterMedia = ref<EncodedMedia | null>(null);
+/** The chapters as a list to edit, or beside another language to translate. */
+const chapterView = ref<'edit' | 'translate'>('edit');
 /** Languages added in the picker that have no chapters saved yet. */
 const addedChapterLanguages = ref<string[]>([]);
 
@@ -1901,13 +1906,25 @@ const chapterAudioLanguages = computed(
 );
 
 const chapterLanguages = computed(() =>
-    chapterLanguageOptions({
+    languageOptions({
         audio: chapterAudioLanguages.value,
-        withChapters: chapterMedia.value?.chapterLanguages ?? [],
+        written: chapterMedia.value?.chapterLanguages ?? [],
         added: addedChapterLanguages.value,
         current: chapters.lang.value,
     })
 );
+
+/**
+ * Languages with edits not saved: the open one by its state, the others by
+ * the draft they were left with — written when the editor moved off them.
+ */
+const unsavedChapterLanguages = computed(() => {
+    const id = sessionId.value;
+    const open = chapters.lang.value;
+    return chapterLanguages.value.filter((l) =>
+        l === open ? chapters.isDirty.value : !!id && hasChapterDraft(id, l)
+    );
+});
 
 /** Opens the chapters in another language; unsaved edits stay as that language's draft. */
 async function onChapterLanguage(language: string) {
@@ -3192,20 +3209,93 @@ onUnmounted(() => {
                                             saves, not in a toolbar further
                                             down the page.
                                         -->
-                                        <template #list-actions>
-                                            <ChapterLanguagePicker
-                                                v-if="canSaveChapters"
+                                        <template
+                                            v-if="canSaveChapters"
+                                            #list-subheader
+                                        >
+                                            <div
+                                                class="flex flex-wrap items-center gap-2"
+                                            >
+                                                <ChapterLanguagePicker
+                                                    class="min-w-0 flex-1"
+                                                    :languages="chapterLanguages"
+                                                    :model-value="
+                                                        chapters.lang.value
+                                                    "
+                                                    :unsaved="
+                                                        unsavedChapterLanguages
+                                                    "
+                                                    :disabled="
+                                                        chapters.isSaving.value
+                                                    "
+                                                    @update:model-value="
+                                                        onChapterLanguage
+                                                    "
+                                                />
+                                                <div
+                                                    role="tablist"
+                                                    aria-label="Chapters view"
+                                                    class="flex shrink-0 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800/60"
+                                                >
+                                                    <button
+                                                        v-for="v in [
+                                                            {
+                                                                id: 'edit',
+                                                                label: 'Chapters',
+                                                            },
+                                                            {
+                                                                id: 'translate',
+                                                                label: 'Translate',
+                                                            },
+                                                        ] as const"
+                                                        :key="v.id"
+                                                        type="button"
+                                                        role="tab"
+                                                        :aria-selected="
+                                                            chapterView === v.id
+                                                        "
+                                                        class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                                                        :class="
+                                                            chapterView === v.id
+                                                                ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100'
+                                                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                                                        "
+                                                        :data-test="`chapterView-${v.id}`"
+                                                        @click="chapterView = v.id"
+                                                    >
+                                                        {{ v.label }}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </template>
+                                        <template
+                                            v-if="
+                                                canSaveChapters &&
+                                                chapterView === 'translate'
+                                            "
+                                            #list-body
+                                        >
+                                            <ChapterTranslate
+                                                v-model="chapterSegments"
+                                                :language="chapters.lang.value"
                                                 :languages="chapterLanguages"
-                                                :model-value="
-                                                    chapters.lang.value
+                                                :written="
+                                                    chapterMedia?.chapterLanguages ??
+                                                    []
                                                 "
-                                                :disabled="
-                                                    chapters.isSaving.value
+                                                :peek="chapters.peek"
+                                                :get-current-time="
+                                                    () =>
+                                                        playerRef?.getCurrentTime() ??
+                                                        0
                                                 "
-                                                @update:model-value="
-                                                    onChapterLanguage
+                                                :on-seek="
+                                                    (t: number) =>
+                                                        playerRef?.seek(t)
                                                 "
                                             />
+                                        </template>
+                                        <template #list-actions>
                                             <!--
                                                 Clear All lives here rather than
                                                 in the timeline's controls,

@@ -82,57 +82,6 @@ export function copyTimings(original: Segment[]): Segment[] {
     }));
 }
 
-/** One line of the comparison: an original's words beside a translation's cue. */
-export interface CompareRow {
-    /** Where the row sits, and where a click on it seeks to. */
-    inSec: number;
-    outSec: number;
-    /** What the original says at that time. */
-    original: string;
-    /** The translation's cue; none where it does not say anything yet. */
-    cue?: Segment;
-}
-
-const overlap = (a: { inSec: number; outSec: number }, b: { inSec: number; outSec: number }) =>
-    Math.min(a.outSec, b.outSec) - Math.max(a.inSec, b.inSec);
-
-/**
- * The translation's cues beside what the original says over each, in time
- * order, with a row of their own for the original's cues no translation cue
- * covers yet, so nothing the original says is left out of sight.
- */
-export function compareRows(original: Segment[], translation: Segment[]): CompareRow[] {
-    const cues = [...translation].sort((a, b) => a.inSec - b.inSec);
-    const rows: CompareRow[] = cues.map((cue) => ({
-        inSec: cue.inSec,
-        outSec: cue.outSec,
-        original: original
-            .filter((o) => overlap(o, cue) > 0)
-            .sort((a, b) => a.inSec - b.inSec)
-            .map((o) => o.label ?? '')
-            .join('\n'),
-        cue,
-    }));
-    for (const o of original) {
-        if (cues.some((cue) => overlap(o, cue) > 0)) continue;
-        rows.push({ inSec: o.inSec, outSec: o.outSec, original: o.label ?? '' });
-    }
-    return rows.sort((a, b) => a.inSec - b.inSec || (a.cue ? -1 : 1));
-}
-
-/** A language code as players and the API take it: `fr`, `pt-BR`. */
-export const LANGUAGE_CODE = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
-
-/** The name a language goes by in itself, e.g. "Français" for `fr`; the code when there is none. */
-export function languageName(code: string): string {
-    try {
-        const name = new Intl.DisplayNames([code], { type: 'language' }).of(code);
-        return name ? name.charAt(0).toLocaleUpperCase(code) + name.slice(1) : code;
-    } catch {
-        return code;
-    }
-}
-
 /**
  * Every line moved by `by` seconds, later when positive. A line pushed before
  * the start begins at 0:00; one that would end there is gone, since nothing
@@ -142,28 +91,4 @@ export function shiftLines(segments: Segment[], by: number): Segment[] {
     return segments
         .filter((cue) => cue.outSec + by > 0)
         .map((cue) => ({ ...cue, inSec: Math.max(0, cue.inSec + by), outSec: cue.outSec + by }));
-}
-
-/** A time as a line's list shows it: `0:12.5`, `1:02:03.0`. */
-export function shortTime(sec: number): string {
-    const t = Math.max(0, Math.round(sec * 10) / 10);
-    const h = Math.floor(t / 3600);
-    const m = Math.floor((t % 3600) / 60);
-    const s = (t % 60).toFixed(1).padStart(4, '0');
-    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
-}
-
-/**
- * The languages the chapter editor offers: the video's audio languages first,
- * as its tracks list them, then any other language with chapters already, then
- * ones added here. The language open is always among them.
- */
-export function chapterLanguageOptions(opts: {
-    audio: readonly string[];
-    withChapters: readonly string[];
-    added: readonly string[];
-    current: string;
-}): string[] {
-    const all = [...opts.audio, ...opts.withChapters, ...opts.added, opts.current];
-    return [...new Set(all.filter((l) => !!l))];
 }

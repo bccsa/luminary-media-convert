@@ -85,6 +85,11 @@ export function readChaptersVtt(text: string, duration: number): Segment[] {
         .sort((a, b) => a.inSec - b.inSec);
 }
 
+/** Whether a language of a session has a chapter draft not saved yet. */
+export function hasChapterDraft(sessionId: string, lang: string): boolean {
+    return readLocal(sessionId, lang) !== null;
+}
+
 /** Remove a session's chapter drafts, in every language (e.g. after delete or from session list). */
 export function clearChapterDraftForSession(sessionId: string): void {
     try {
@@ -257,6 +262,20 @@ export function useChapters(opts: UseChaptersOptions) {
         }
     }
 
+    /**
+     * Another language's chapters, as its draft has them or else as saved,
+     * without opening it: what a translation is set beside.
+     */
+    async function peek(language: string): Promise<Segment[]> {
+        const sessionId = activeSessionId;
+        if (!sessionId) return [];
+        const local = readLocal(sessionId, language);
+        if (local) return local.segments;
+        const token = await getSessionToken();
+        const remote = await fetchRemote(sessionId, language, token);
+        return remote?.vtt ? parseVtt(remote.vtt) : [];
+    }
+
     function cancelAutosave(): void {
         if (debounceTimer) {
             clearTimeout(debounceTimer);
@@ -332,6 +351,7 @@ export function useChapters(opts: UseChaptersOptions) {
         saveRemote,
         discardLocal,
         switchLanguage,
+        peek,
         unload,
     };
 }
