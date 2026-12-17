@@ -1593,6 +1593,69 @@ describe('PlayerController — preservePosition across sources', () => {
         expect(adapter.playCount).toBe(1);
         expect(controller.getState().lifecycle).toBe('ready');
     });
+
+    it('resumes where a failure stopped playback, playing again', async () => {
+        const { adapter, controller } = setup(multiAngleRoutes);
+        await controller.load({ masterUrl: MASTER_URL });
+        adapter.emit('playing', undefined);
+        adapter.advanceTo(1200);
+        adapter.emit('error', { category: 'network', fatal: true });
+        expect(controller.getState().lifecycle).toBe('error');
+
+        await controller.load({
+            masterUrl: MASTER_URL,
+            preservePosition: true,
+        });
+        expect(adapter.seeks).toEqual([1200]);
+        expect(adapter.playCount).toBe(1);
+        expect(controller.getState().lifecycle).toBe('ready');
+    });
+
+    it('resumes where the failure stopped playback though the engine moved since', async () => {
+        const { adapter, controller } = setup(multiAngleRoutes);
+        await controller.load({ masterUrl: MASTER_URL });
+        adapter.emit('playing', undefined);
+        adapter.advanceTo(1200);
+        adapter.emit('error', { category: 'network', fatal: true });
+        // A stalled seek settling at the start, as Android Chrome does once segments return.
+        adapter.advanceTo(0);
+
+        await controller.load({
+            masterUrl: MASTER_URL,
+            preservePosition: true,
+        });
+        expect(adapter.seeks).toEqual([1200]);
+        expect(adapter.playCount).toBe(1);
+    });
+
+    it('plays on after a second failure reported over the first', async () => {
+        const { adapter, controller } = setup(multiAngleRoutes);
+        await controller.load({ masterUrl: MASTER_URL });
+        adapter.emit('playing', undefined);
+        adapter.advanceTo(600);
+        adapter.emit('error', { category: 'network', fatal: true });
+        adapter.emit('error', { category: 'media', fatal: true });
+
+        await controller.load({
+            masterUrl: MASTER_URL,
+            preservePosition: true,
+        });
+        expect(adapter.playCount).toBe(1);
+    });
+
+    it('stays paused after a failure that came while paused', async () => {
+        const { adapter, controller } = setup(multiAngleRoutes);
+        await controller.load({ masterUrl: MASTER_URL });
+        adapter.advanceTo(300);
+        adapter.emit('error', { category: 'network', fatal: true });
+
+        await controller.load({
+            masterUrl: MASTER_URL,
+            preservePosition: true,
+        });
+        expect(adapter.seeks).toEqual([300]);
+        expect(adapter.playCount).toBe(0);
+    });
 });
 
 /**

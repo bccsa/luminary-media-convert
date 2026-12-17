@@ -276,6 +276,11 @@ export class PlayerController implements PlayerControllerApi {
     private qualityChoice: { id: string; height: number } | null = null;
     private startPosition = 0;
     private resumePlaying = false;
+    /**
+     * Where playback stood when the last failure paused it. A reload that keeps the position resumes
+     * from here: after a failure the engine's own clock can move, a stalled seek settling at 0 say.
+     */
+    private failedPlayback: { seekTo: number; resume: boolean } | null = null;
     private chapterTrackPinned = false;
     /** The in-place cap on the picture's height ({@link setMaxHeight}); null while there is none. */
     private liveCap: number | null = null;
@@ -304,7 +309,11 @@ export class PlayerController implements PlayerControllerApi {
         const generation = ++this.generation;
         // Read before `attaching` is cleared below: a reload asked for
         // mid-attach keeps the position that attach was carrying.
-        const carried = source.preservePosition ? this.carriedPlayback() : null;
+        const carried = !source.preservePosition
+            ? null
+            : this.state.lifecycle === 'error' && this.failedPlayback
+              ? this.failedPlayback
+              : this.carriedPlayback();
         const preserved = carried ? carried.seekTo : source.startPosition ?? 0;
         const resume = carried?.resume ?? false;
 
@@ -1590,6 +1599,11 @@ export class PlayerController implements PlayerControllerApi {
         // still be playing a previous source; an error surface over live
         // playback misstates both. Paused, not unloaded: mid-playback the
         // source and position are what a retry or the engine's own recovery resumes.
+        // A second failure finds playback already paused by the first.
+        if (this.state.lifecycle !== 'error') {
+            const { seekTo, resume } = this.carriedPlayback();
+            this.failedPlayback = { seekTo, resume };
+        }
         this.adapter.pause();
         this.store.setState({ lifecycle: 'error', error, playing: false });
         this.emitter.emit('error', error);
