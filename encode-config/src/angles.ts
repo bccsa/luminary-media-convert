@@ -118,10 +118,14 @@ const ALIKE_BITRATE_SHARE = 0.15;
  * Where either bitrate is unknown, nothing is left to tell two tracks of one
  * size apart, and they count as alike too.
  */
-function encodedAlike(a: VideoTrackInfo, b: VideoTrackInfo): boolean {
+function shownAlike(a: VideoTrackInfo, b: VideoTrackInfo): boolean {
     const da = displayDimensionsOf(a);
     const db = displayDimensionsOf(b);
-    if (da.width !== db.width || da.height !== db.height) return false;
+    return da.width === db.width && da.height === db.height;
+}
+
+function encodedAlike(a: VideoTrackInfo, b: VideoTrackInfo): boolean {
+    if (!shownAlike(a, b)) return false;
     if (a.codec !== b.codec || a.frameRate !== b.frameRate) return false;
     if (!(a.bitrateKbps > 0 && b.bitrateKbps > 0)) return true;
     const larger = Math.max(a.bitrateKbps, b.bitrateKbps);
@@ -140,6 +144,11 @@ function encodedAlike(a: VideoTrackInfo, b: VideoTrackInfo): boolean {
  * or the tracks are encoded alike — a programme feed and the camera it sits on
  * most of the time, recorded side by side, agree almost everywhere.
  *
+ * A comparison cut short is a doubt only between tracks shown at one size.
+ * That pair is the feed and its camera; tracks of different sizes that
+ * agreed at every moment compared are the rungs of a ladder, and doubting
+ * them on a slow machine took Copy away from the sources that carry one.
+ *
  * Only tracks detection put together are asked about. Ones the operator moved
  * into an angle are their call.
  */
@@ -152,7 +161,9 @@ export function angleDoubt(angle: Angle): string | null {
             );
             if (a.pictureGroup !== b.pictureGroup) continue;
             const pair = `#${a.index} and #${b.index}`;
-            if (a.pictureVerified === false || b.pictureVerified === false) {
+            const cutShort =
+                a.pictureVerified === false || b.pictureVerified === false;
+            if (cutShort && shownAlike(a, b)) {
                 const matches = Math.min(
                     a.pictureMatches ?? Infinity,
                     b.pictureMatches ?? Infinity
