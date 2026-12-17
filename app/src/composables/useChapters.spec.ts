@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { nextTick } from 'vue';
-import { useChapters } from './useChapters';
+import { useChapters, readChaptersVtt } from './useChapters';
 import { exportChaptersVtt } from '../components/segment-editor';
 
 const STORAGE_PREFIX = 'luminary_chapters_';
@@ -260,5 +260,43 @@ describe('useChapters', () => {
             expect(localStorage.getItem(STORAGE_PREFIX + 'sess-1')).toBeNull();
             expect(c.isLoaded.value).toBe(false);
         });
+    });
+});
+
+describe('readChaptersVtt', () => {
+    const file = [
+        'WEBVTT',
+        '',
+        '00:00:40.000 --> 00:01:30.000',
+        'Sermon',
+        '',
+        '00:00:00.000 --> 00:00:40.000',
+        'Welcome',
+        '',
+        '00:02:00.000 --> 00:02:30.000',
+        'Past the end',
+    ].join('\n');
+
+    it('reads the chapters in time order', () => {
+        expect(
+            readChaptersVtt(file, 0).map((s) => [s.inSec, s.outSec, s.label]),
+        ).toEqual([
+            [0, 40, 'Welcome'],
+            [40, 90, 'Sermon'],
+            [120, 150, 'Past the end'],
+        ]);
+    });
+
+    it('keeps only what fits a shorter video, cut at its end', () => {
+        expect(
+            readChaptersVtt(file, 60).map((s) => [s.inSec, s.outSec, s.label]),
+        ).toEqual([
+            [0, 40, 'Welcome'],
+            [40, 60, 'Sermon'],
+        ]);
+    });
+
+    it('finds no chapters in a file with no cues', () => {
+        expect(readChaptersVtt('WEBVTT\n\nNOTE nothing here\n', 60)).toEqual([]);
     });
 });
