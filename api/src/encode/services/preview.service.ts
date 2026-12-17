@@ -116,6 +116,11 @@ interface PreviewState {
      * miss corrects it. One learns; the rest wait for it.
      */
     seekHopLearners: Map<number, Promise<number>>;
+    /**
+     * Per source video track: whether the hardware decodes it. Checked once,
+     * on the first transcoded segment, and shared by every later one.
+     */
+    hardwareDecodes: Map<number, Promise<boolean>>;
 }
 
 const MAX_CONCURRENT = 3;
@@ -231,6 +236,7 @@ export class PreviewService {
             keyframeStep: scan.keyframeStep,
             seekHops: new Map(),
             seekHopLearners: new Map(),
+            hardwareDecodes: new Map(),
         });
 
         const renditionSummary = renditions
@@ -921,7 +927,9 @@ export class PreviewService {
          * whose accurate seek has no hop.
          */
         copySeekStart = start,
-        audioTrack?: PreviewAudioTrack
+        audioTrack?: PreviewAudioTrack,
+        /** The source decodes on the CPU; see {@link hardwareDecodes}. */
+        softwareDecode = false
     ): string[] {
         const args: string[] = [];
 
@@ -967,7 +975,9 @@ export class PreviewService {
         // auto_scale_0"), so every segment failed over to CPU. Copy-mode
         // renditions never reach the filter, which is why this only showed on
         // sources that have to be transcoded — HEVC and the like.
-        args.push(...decodeArgs(accelMode, 'preview', useGpu));
+        args.push(
+            ...decodeArgs(accelMode, 'preview', useGpu && !softwareDecode)
+        );
 
         if (rendition.canCopy) {
             // The demuxer lands on the largest keyframe at or before the seek
@@ -1015,13 +1025,39 @@ export class PreviewService {
         else if (audioMap) args.push('-map', audioMap);
 
         args.push(
-            ...previewVideoArgs(accelMode, useGpu, rendition.scaleFilter)
+            ...previewVideoArgs(
+                accelMode,
+                useGpu,
+                rendition.scaleFilter,
+                softwareDecode
+            )
         );
 
         if (audioMap) args.push(...aacArgs(), '-b:a', '128k');
         args.push(...TS_OUTPUT);
 
         return args;
+    }
+
+    private hardwareDecodes(
+        state: PreviewState,
+        videoIndex: number
+    ): Promise<boolean> {
+        let check = state.hardwareDecodes.get(videoIndex);
+        if (!check) {
+            check = this.ffmpegService
+                .decodesTrackOnDevice(state.filePath, videoIndex)
+                .then((onDevice) => {
+                    if (!onDevice)
+                        this.logger.warn(
+                            `Preview of ${state.filePath} track ${videoIndex}: ` +
+                                `the hardware cannot decode it, decoding in software`
+                        );
+                    return onDevice;
+                });
+            state.hardwareDecodes.set(videoIndex, check);
+        }
+        return check;
     }
 
     private async extractSegment(
@@ -1054,8 +1090,16 @@ export class PreviewService {
             accelMode !== 'cpu' &&
             accelMode !== 'none';
 
+        // A source the hardware cannot decode (interlaced H.264 or MPEG-2 on
+        // VideoToolbox) hands the hardware scaler frames in system memory,
+        // which it refuses, so every segment would fail. Such a source decodes
+        // and scales on the CPU and still encodes on the hardware.
+        const softwareDecode =
+            useGpu &&
+            !(await this.hardwareDecodes(state, rendition.videoIndex));
+
         this.logger.debug(
-            `Segment r${renditionIndex}/s${segmentIndex} (${useGpu ? accelMode : rendition.canCopy ? 'copy' : 'cpu'})`
+            `Segment r${renditionIndex}/s${segmentIndex} (${useGpu ? accelMode : rendition.canCopy ? 'copy' : 'cpu'}${softwareDecode ? ', software decode' : ''})`
         );
 
         const runOnce = async (copySeekStart: number): Promise<void> => {
@@ -1069,7 +1113,8 @@ export class PreviewService {
                 accelMode,
                 useGpu,
                 copySeekStart,
-                audioTrack ?? undefined
+                audioTrack ?? undefined,
+                softwareDecode
             );
             const timeout = rendition.canCopy ? 30_000 : 120_000;
             const opts = {

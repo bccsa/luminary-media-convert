@@ -178,6 +178,16 @@ describe('previewVideoArgs', () => {
         }
     });
 
+    it('scales software frames on the CPU and keeps the hardware encoder', () => {
+        for (const mode of ['nvidia', 'intel', 'apple'] as const) {
+            const args = previewVideoArgs(mode, true, '640:360', true);
+            expect(args[args.indexOf('-vf') + 1]).toBe(
+                'scale=640:360,setsar=1'
+            );
+            expect(encoderOf(args)).not.toBe('libx264');
+        }
+    });
+
     it('emits no filter when there is nothing to scale', () => {
         for (const mode of MODES) {
             expect(previewVideoArgs(mode, true)).not.toContain('-vf');

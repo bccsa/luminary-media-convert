@@ -66,13 +66,17 @@ function makeSessionService(session: any = null) {
     } as any;
 }
 
-function makeFfmpegService(accelMode: string = 'cpu') {
+function makeFfmpegService(
+    accelMode: string = 'cpu',
+    hardwareDecodes = true
+) {
     // The keyframe scan itself is FfmpegService's, and it runs through the
     // same child_process / fs mocks as everything else here — so the double
     // delegates to the real method rather than restating what it returns.
     const real = new FfmpegService();
     return {
         getAccelMode: vi.fn().mockReturnValue(accelMode),
+        decodesTrackOnDevice: vi.fn().mockResolvedValue(hardwareDecodes),
         scanKeyframeGrid: vi.fn((...args: [string, number, string]) =>
             real.scanKeyframeGrid(...args)
         ),
@@ -2727,7 +2731,10 @@ describe('PreviewService', () => {
     /* ============================================================== */
 
     describe('GPU transcoding', () => {
-        async function initHevcService(accelMode: string) {
+        async function initHevcService(
+            accelMode: string,
+            ffmpeg = makeFfmpegService(accelMode)
+        ) {
             const probe = makeProbe({
                 duration: 12,
                 videoTracks: [
@@ -2745,7 +2752,7 @@ describe('PreviewService', () => {
                 filePath: '/tmp/video.mkv',
                 probeResult: probe,
             });
-            const svc = new PreviewService(ss, makeFfmpegService(accelMode));
+            const svc = new PreviewService(ss, ffmpeg);
             await svc.init('s1');
             // Reset mocks after init
             mockExecFile.mockReset();
@@ -2755,6 +2762,28 @@ describe('PreviewService', () => {
             mockWriteFile.mockResolvedValue(undefined);
             return svc;
         }
+
+        it('decodes and scales on the CPU a source the hardware cannot decode', async () => {
+            const ffmpeg = makeFfmpegService('apple', false);
+            const svc = await initHevcService('apple', ffmpeg);
+
+            mockExistsSync.mockReturnValue(false);
+            mockStat.mockResolvedValue({ size: 2048 });
+            setupExecFile(() => ({ stdout: Buffer.from('data'), stderr: '' }));
+            mockCreateReadStream.mockReturnValue({ pipe: vi.fn() });
+
+            await svc.getSegmentStream('s1', 0, 0);
+            await svc.getSegmentStream('s1', 0, 1);
+
+            const args = mockExecFile.mock.calls[0][1] as string[];
+            expect(args).not.toContain('-hwaccel');
+            expect(args).toContain('h264_videotoolbox');
+            expect(args[args.indexOf('-vf') + 1]).toMatch(
+                /^scale=\d+:\d+,setsar=1$/
+            );
+            // One check per source track, not one per segment.
+            expect(ffmpeg.decodesTrackOnDevice).toHaveBeenCalledTimes(1);
+        });
 
         it('should use h264_nvenc and scale_cuda for nvidia mode', async () => {
             const svc = await initHevcService('nvidia');
