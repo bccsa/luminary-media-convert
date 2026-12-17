@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { EncodeConfigDto } from '../dto/encode-config.dto.js';
-import { angleGroupIdForTrack, outputAngles } from './output-angles.js';
+import {
+    angleGroupIdForTrack,
+    angleSourceTracks,
+    outputAngles,
+} from './output-angles.js';
 
 const rendition = (sourceTrackIndex: number, angle?: number) => ({
     width: 1280,
@@ -88,5 +92,21 @@ describe('angleGroupIdForTrack', () => {
                 5
             )
         ).toBeUndefined();
+    });
+});
+
+describe('angleSourceTracks', () => {
+    it("lists the tracks an angle's renditions are made from, once each", () => {
+        const c = config({
+            videoRenditions: [
+                rendition(0, 0),
+                rendition(1, 0),
+                rendition(1, 0),
+                rendition(2, 2),
+            ],
+        });
+        expect(angleSourceTracks(c, 0)).toEqual([0, 1]);
+        expect(angleSourceTracks(c, 2)).toEqual([2]);
+        expect(angleSourceTracks(c, 5)).toEqual([]);
     });
 });
