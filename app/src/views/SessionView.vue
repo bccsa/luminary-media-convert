@@ -71,6 +71,7 @@ import {
     mapSegmentsToTimeline,
     outputToSource,
     slicePeaksToTrims,
+    sourceChaptersToOutput,
     sourceToOutputClamped,
     toOutputSegments,
     trimmedDuration,
@@ -1879,6 +1880,22 @@ async function onSaveChapters() {
     }
 }
 
+/** Chapters embedded in the source, moved onto the output timeline. */
+const sourceChapters = computed(() =>
+    sourceChaptersToOutput(
+        probeResult.value?.chapters ??
+            session.value?.probeResult?.chapters ??
+            [],
+        submittedTrimSegments.value
+    )
+);
+
+/** Fills an empty list from the source, as an unsaved draft. */
+function onUseSourceChapters() {
+    chaptersSaveError.value = null;
+    chapterSegments.value = sourceChapters.value.map((c) => ({ ...c }));
+}
+
 async function onDiscardChapters() {
     chaptersSaveError.value = null;
     try {
@@ -3121,6 +3138,22 @@ onUnmounted(() => {
                                                 "
                                             >
                                                 Clear all
+                                            </button>
+                                            <button
+                                                v-if="
+                                                    canSaveChapters &&
+                                                    chapterSegments.length ===
+                                                        0 &&
+                                                    sourceChapters.length > 0
+                                                "
+                                                type="button"
+                                                class="chapter-toolbar-muted"
+                                                title="Fill the list with the chapters in the source file · Discard goes back"
+                                                data-test="useSourceChapters"
+                                                @click="onUseSourceChapters"
+                                            >
+                                                Use {{ sourceChapters.length }}
+                                                from the source
                                             </button>
                                             <template v-if="canSaveChapters">
                                                 <input

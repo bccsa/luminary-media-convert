@@ -160,6 +160,15 @@ export interface ProbeResult {
      * its old treatment of every track as an angle.
      */
     anglesDetected?: boolean;
+    /** Chapters embedded in the source, on its own timeline. Absent for none. */
+    chapters?: SourceChapter[];
+}
+
+/** One chapter embedded in the source, in source seconds. */
+export interface SourceChapter {
+    inSec: number;
+    outSec: number;
+    title?: string;
 }
 
 interface FfprobeStream {
@@ -192,9 +201,36 @@ interface FfprobeFormat {
     format_name?: string;
 }
 
+export interface FfprobeChapter {
+    start_time?: string;
+    end_time?: string;
+    tags?: Record<string, string>;
+}
+
 interface FfprobeOutput {
     streams: FfprobeStream[];
     format: FfprobeFormat;
+    chapters?: FfprobeChapter[];
+}
+
+/**
+ * The chapters a source carries (Matroska and MP4 both can), in time order
+ * and inside the file. One with no length, or none at all, is dropped.
+ */
+export function chaptersOf(
+    raw: readonly FfprobeChapter[] | undefined,
+    duration: number
+): SourceChapter[] {
+    const chapters: SourceChapter[] = [];
+    for (const c of raw ?? []) {
+        const inSec = Math.max(0, parseFloat(c.start_time ?? ''));
+        let outSec = parseFloat(c.end_time ?? '');
+        if (duration > 0) outSec = Math.min(outSec, duration);
+        if (!Number.isFinite(inSec) || !(outSec > inSec)) continue;
+        const title = (c.tags?.title ?? c.tags?.TITLE)?.trim();
+        chapters.push({ inSec, outSec, ...(title ? { title } : {}) });
+    }
+    return chapters.sort((a, b) => a.inSec - b.inSec);
 }
 
 /**
@@ -537,11 +573,13 @@ export class ProbeService {
                 `duration=${format.duration.toFixed(1)}s`
         );
 
+        const chapters = chaptersOf(data.chapters, format.duration);
         return {
             format,
             videoTracks,
             audioTracks,
             ...(anglesDetected ? { anglesDetected } : {}),
+            ...(chapters.length > 0 ? { chapters } : {}),
         };
     }
 
@@ -1214,6 +1252,7 @@ export class ProbeService {
                 'json',
                 '-show_format',
                 '-show_streams',
+                '-show_chapters',
                 filePath,
             ],
             { timeout: 60000 }

@@ -1,6 +1,6 @@
 import { type MockedFunction } from 'vitest';
 import { execFile } from 'child_process';
-import { ProbeService } from './probe.service.js';
+import { ProbeService, chaptersOf } from './probe.service.js';
 
 vi.mock('child_process', () => ({
     execFile: vi.fn(),
@@ -1914,5 +1914,46 @@ describe('ProbeService', () => {
             for (const grab of later)
                 expect(grab.inputSeek).toBeCloseTo(grab.at - 2.5, 2);
         });
+    });
+});
+
+describe('chaptersOf', () => {
+    it('reads titled chapters in time order, inside the file', () => {
+        expect(
+            chaptersOf(
+                [
+                    {
+                        start_time: '30.0',
+                        end_time: '90.0',
+                        tags: { title: 'Sermon' },
+                    },
+                    {
+                        start_time: '0.000000',
+                        end_time: '30.0',
+                        tags: { title: ' Intro ' },
+                    },
+                    { start_time: '90.0', end_time: '200.0' },
+                ],
+                120
+            )
+        ).toEqual([
+            { inSec: 0, outSec: 30, title: 'Intro' },
+            { inSec: 30, outSec: 90, title: 'Sermon' },
+            { inSec: 90, outSec: 120 },
+        ]);
+    });
+
+    it('drops a chapter with no length and one past the end', () => {
+        expect(
+            chaptersOf(
+                [
+                    { start_time: '10', end_time: '10' },
+                    { start_time: '130', end_time: '140' },
+                    { start_time: 'N/A', end_time: '5' },
+                ],
+                120
+            )
+        ).toEqual([]);
+        expect(chaptersOf(undefined, 120)).toEqual([]);
     });
 });
