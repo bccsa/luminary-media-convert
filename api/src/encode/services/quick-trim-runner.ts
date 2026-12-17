@@ -511,17 +511,12 @@ export interface BridgeArgsInput {
     part: QuickTrimPart;
     rendition?: VideoRenditionDto;
     params: SourceVideoParams | null;
+    /** The planner's frame interval; the probed rate stands in without it. */
+    frameInterval?: number;
     accelMode: AccelMode;
     useGpu: boolean;
 }
 
-/**
- * The bridge's frames. Before the stream's first keyframe (see
- * `QuickTrimPart.firstFrame`) the decoder has nothing to give, so the
- * keyframe's picture is cloned back to the part's start. `tpad` restarts the
- * clock, so the frames are put back at the part's start for `-to`, which is
- * absolute under `-copyts`, to end the part where it was planned.
- */
 /** The first keyframe a bridge has to hold back to its start, if any. */
 function heldFirstFrame(part: QuickTrimPart): number | undefined {
     const first = part.firstFrame;
@@ -530,9 +525,32 @@ function heldFirstFrame(part: QuickTrimPart): number | undefined {
         : undefined;
 }
 
-function bridgeFilter(part: QuickTrimPart): string {
+/**
+ * Where a bridge stops taking frames: the last one it keeps must be over by
+ * the part's end. A frame that starts before the next part but runs into it
+ * overlaps that part's first frame, and hls.js stalls on the overlap. A part
+ * under two frames long keeps its first frame regardless.
+ */
+function bridgeFrameCutoff(part: QuickTrimPart, frameInterval: number): number {
+    const cutoff = Math.max(
+        part.end - frameInterval,
+        part.start + frameInterval
+    );
+    return Math.round((cutoff + EPSILON_SECONDS) * 1e6) / 1e6;
+}
+
+/**
+ * The bridge's frames. Before the stream's first keyframe (see
+ * `QuickTrimPart.firstFrame`) the decoder has nothing to give, so the
+ * keyframe's picture is cloned back to the part's start. `tpad` restarts the
+ * clock, so the frames are put back at the part's start for `-to`, which is
+ * absolute under `-copyts`, to end the part where it was planned. The clones
+ * can run past the end, so the last trim applies to them too.
+ */
+function bridgeFilter(part: QuickTrimPart, frameInterval: number): string {
+    const cutoff = bridgeFrameCutoff(part, frameInterval);
     const first = heldFirstFrame(part);
-    if (first === undefined) return `trim=start=${part.start}:end=${part.end}`;
+    if (first === undefined) return `trim=start=${part.start}:end=${cutoff}`;
     // A part that ends on or before the keyframe only needs its picture.
     const end =
         part.end > first + EPSILON_SECONDS ? `end=${part.end}` : 'end_frame=1';
@@ -540,7 +558,7 @@ function bridgeFilter(part: QuickTrimPart): string {
     return (
         `trim=start=${first}:${end},setpts=PTS-STARTPTS,` +
         `tpad=start_mode=clone:start_duration=${lead},` +
-        `setpts=PTS+${part.start}/TB`
+        `setpts=PTS+${part.start}/TB,trim=end=${cutoff}`
     );
 }
 
@@ -578,7 +596,11 @@ export function buildBridgeArgs(input: BridgeArgsInput): string[] {
         // Frame-exact, unlike an input seek: the filter cuts in the same clock
         // `-copyts` keeps the packets in.
         '-vf',
-        bridgeFilter(part),
+        bridgeFilter(
+            part,
+            input.frameInterval ??
+                1 / (input.params?.frameRate ?? FALLBACK_FRAME_RATE)
+        ),
         // The filter only DISCARDS frames past the end — without a stop the
         // decode runs to end-of-file and a head bridge pays for the whole
         // remaining track. `-to` is absolute under -copyts and ends the run
@@ -1397,6 +1419,7 @@ async function runOneJob(
                     target: run.target,
                     part: job.parts[0],
                     params: run.params,
+                    frameInterval: run.streamPlan.frameInterval,
                     abandoned: ctx.abandoned,
                 },
                 onTime
@@ -1450,6 +1473,7 @@ async function runBridgePart(
         target: QuickTrimStreamTarget;
         part: QuickTrimPart;
         params: SourceVideoParams | null;
+        frameInterval?: number;
         abandoned: () => boolean;
     },
     onTime: (seconds: number) => void
@@ -1465,6 +1489,7 @@ async function runBridgePart(
         part,
         rendition: target.rendition,
         params: ctx.params,
+        frameInterval: ctx.frameInterval,
         accelMode: deps.accelMode,
         useGpu,
     });
