@@ -181,8 +181,11 @@ function fakeInit(timescale: number, sourceStartMs: number): Buffer {
     ]);
 }
 
-/** A one-fragment segment whose `tfdt` is `ticks`, version 1 as ffmpeg writes. */
-function fakeSegment(ticks: number): Buffer {
+/**
+ * A one-fragment segment whose `tfdt` is `ticks`, version 1 as ffmpeg writes,
+ * holding one sample `durationTicks` long.
+ */
+function fakeSegment(ticks: number, durationTicks: number): Buffer {
     const value = Buffer.alloc(8);
     value.writeBigUInt64BE(BigInt(ticks));
     return Buffer.concat([
@@ -194,7 +197,8 @@ function fakeSegment(ticks: number): Buffer {
                 'traf',
                 box('tfhd', u32(0, 1)),
                 box('tfdt', Buffer.from([1, 0, 0, 0]), value),
-                box('trun', u32(0, 1))
+                // Flags 0x100: the sample carries its own duration.
+                box('trun', u32(0x100, 1, durationTicks))
             )
         ),
         box('mdat', Buffer.from('payload')),
@@ -261,9 +265,14 @@ function fakeMuxer(calls: JobCall[]) {
         ];
         for (let i = 0; i < count; i++) {
             const name = `segment_${String(start + i).padStart(7, '0')}.m4s`;
+            // The samples run for the span asked for, as a stream copy's do.
+            const seconds = Math.max(Math.min(6, span - i * 6), 0.1);
             await writeFile(
                 join(dir, name),
-                fakeSegment(Math.round(i * 6 * timescale))
+                fakeSegment(
+                    Math.round(i * 6 * timescale),
+                    Math.round(seconds * timescale)
+                )
             );
             lines.push('#EXTINF:6.000000,', name);
         }
@@ -1022,6 +1031,68 @@ describe('quick trim runner', () => {
             expect(readTfdt(join(video, 'segment_0300000.m4s'))).toBe(
                 Math.round(20 * 90000)
             );
+        });
+
+        it('starts each audio run of a range where the run before it ended', async () => {
+            // A range too short for one job: its three audio parts are cut by
+            // three runs. Each run starts on the AAC frame grid at or after its
+            // cut, as ffmpeg's output seek does, so placed by the plan it would
+            // overlap the run before it and the player would click there.
+            ptsAnswers = [20.62];
+            const ranges = [{ inSec: 20.01, outSec: 28.4 }];
+            const frame = 1024;
+            const onGrid = (seconds: number): number =>
+                Math.ceil((seconds * 48000) / frame) * frame;
+            const muxer = fakeMuxer([]);
+            const gridMuxer: typeof muxer = async (args, onTime, label) => {
+                await muxer(args, onTime, label);
+                if (!args.includes('-c:a')) return;
+                const value = (flag: string): number =>
+                    parseFloat(args[args.lastIndexOf(flag) + 1]);
+                const playlistPath = args[args.length - 1];
+                const dir = playlistPath.slice(
+                    0,
+                    playlistPath.lastIndexOf('/')
+                );
+                const names = readFileSync(playlistPath, 'utf8')
+                    .split('\n')
+                    .filter((line) => line.endsWith('.m4s'));
+                const last = names[names.length - 1];
+                const lastStart = (names.length - 1) * 6 * 48000;
+                const total = onGrid(value('-to')) - onGrid(value('-ss'));
+                await writeFile(
+                    join(dir, last),
+                    fakeSegment(lastStart, total - lastStart)
+                );
+            };
+
+            await runQuickTrim(
+                deps({ runJob: gridMuxer, concurrency: 1 }),
+                options(outputDir, ranges),
+                makePlanFor(ranges)
+            );
+
+            const audio = join(outputDir, AUDIO_DIR);
+            const playlist = readFileSync(join(audio, 'playlist.m3u8'), 'utf8');
+            const runs = playlist
+                .split('#EXT-X-DISCONTINUITY')
+                .map((block) =>
+                    block.split('\n').filter((line) => line.endsWith('.m4s'))
+                );
+            expect(runs).toHaveLength(3);
+            const sampleEnd = (name: string): number => {
+                const buffer = readFileSync(join(audio, name));
+                const at = buffer.indexOf(Buffer.from('trun', 'latin1'));
+                return (
+                    readTfdt(join(audio, name)) + buffer.readUInt32BE(at + 12)
+                );
+            };
+            for (let i = 1; i < runs.length; i++) {
+                const previous = runs[i - 1];
+                expect(readTfdt(join(audio, runs[i][0]))).toBe(
+                    sampleEnd(previous[previous.length - 1])
+                );
+            }
         });
 
         it('neutralises the edit list of every init it keeps', async () => {

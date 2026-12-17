@@ -77,6 +77,8 @@ import { audioCopyBitstreamArgs, probeAudioCodecs } from './audio-copy.js';
 import { angleOf, outputAngles, videoMediaLine } from './output-angles.js';
 import {
     neutralizeEditList,
+    readBaseMediaDecodeTime,
+    readDecodeEnd,
     readTrackTimescale,
     shiftBaseMediaDecodeTime,
 } from './fmp4-timeline.js';
@@ -134,6 +136,19 @@ const BRIDGE_GOP_FRAMES = 9999;
 
 /** Frame rate assumed when the source will not say, for the seek tolerance. */
 const FALLBACK_FRAME_RATE = 30;
+
+/**
+ * How far a run continuing the one before it may land from its planned place,
+ * seconds. Past one AAC frame (21 ms at 48 kHz) something other than the
+ * frame grid moved it, and the plan is the safer placement.
+ */
+const CONTINUITY_TOLERANCE_SECONDS = 0.05;
+
+/** A point on a track's timeline, in that track's own ticks. */
+interface TrackPosition {
+    ticks: number;
+    timescale: number;
+}
 
 /** Keeps a seek target strictly past a boundary the landing rule compares ≤. */
 const EPSILON_SECONDS = 0.001;
@@ -925,30 +940,62 @@ function snapJunctions(job: QuickTrimJob, durations: number[]): number[] {
  * collapsed copy job's parts share one muxer run: their fragments are already
  * continuous with each other, and only the run as a whole has to be placed.
  *
+ * `continueAt` places the job where the previous job's samples ended instead.
+ * Audio parts of one kept range cut by separate runs need it: each run starts
+ * on the AAC frame grid, up to a frame past its planned start, so placed by
+ * the plan it overlaps the run before it and the player splices the two with
+ * an audible click. A position further than {@link CONTINUITY_TOLERANCE_SECONDS}
+ * from the plan is not a continuation, and the plan wins.
+ *
  * Runs at assembly, which is after the copy measurements (which read the edit
  * list this removes) and before the segment pipeline is started by the caller.
+ * With `measureEnd` it resolves to where the job's samples end, for the next
+ * job to continue from.
  */
 async function retimeJobToOutputTimeline(
     streamDirPath: string,
     initName: string,
     segmentUris: readonly string[],
-    outputStart: number
-): Promise<void> {
+    outputStart: number,
+    continuity: { measureEnd: boolean; continueAt?: TrackPosition }
+): Promise<{ end: TrackPosition | null; continued: boolean }> {
+    const { continueAt } = continuity;
     const initPath = join(streamDirPath, initName);
     const init = await readFile(initPath);
     const timescale = readTrackTimescale(init);
-    const offsetTicks = Math.round(outputStart * timescale);
+    let offsetTicks = Math.round(outputStart * timescale);
+    let continued = false;
 
+    if (continueAt?.timescale === timescale) {
+        const ownStart = readBaseMediaDecodeTime(
+            await readFile(join(streamDirPath, segmentUris[0]))
+        );
+        const offset = continueAt.ticks - ownStart;
+        if (
+            Math.abs(offset - offsetTicks) <=
+            CONTINUITY_TOLERANCE_SECONDS * timescale
+        ) {
+            offsetTicks = offset;
+            continued = true;
+        }
+    }
+
+    let endTicks: number | null = null;
     for (const uri of segmentUris) {
         const segmentPath = join(streamDirPath, uri);
         const segment = await readFile(segmentPath);
         shiftBaseMediaDecodeTime(segment, offsetTicks);
         await writeFile(segmentPath, segment);
+        if (continuity.measureEnd) endTicks = readDecodeEnd(segment, init);
     }
 
     // Last: a failed shift above leaves the edit list in place, which is the
     // state the measurement code and a re-run both expect.
     await writeFile(initPath, neutralizeEditList(init));
+    return {
+        end: endTicks === null ? null : { ticks: endTicks, timescale },
+        continued,
+    };
 }
 
 /**
@@ -967,6 +1014,7 @@ async function retimeJobToOutputTimeline(
 async function assembleStreamPlaylist(
     streamDirPath: string,
     streamPlan: QuickTrimStreamPlan,
+    kind: 'video' | 'audio',
     jobs: readonly QuickTrimJob[],
     mapEveryPart: boolean,
     logger: QuickTrimLogger
@@ -974,6 +1022,9 @@ async function assembleStreamPlaylist(
     const parts: SplicedPart[] = [];
     /** Where the job about to be read starts in the finished playlist. */
     let outputStart = 0;
+    /** Where the last job's samples ended, and the kept range it was cut from. */
+    let previous: { end: TrackPosition | null; rangeIndex: number } | null =
+        null;
 
     for (const job of jobs) {
         const first = job.parts[0];
@@ -1013,12 +1064,30 @@ async function assembleStreamPlaylist(
         }
 
         try {
-            await retimeJobToOutputTimeline(
+            // Sound cut from one kept range is one continuous run in the
+            // source, so each later run of it starts where the last one ended.
+            const continueAt =
+                kind === 'audio' && previous?.rangeIndex === first.rangeIndex
+                    ? (previous.end ?? undefined)
+                    : undefined;
+            const continues = continueAt !== undefined;
+            const placed = await retimeJobToOutputTimeline(
                 streamDirPath,
                 partInitName(first),
                 parsed.segments.map((segment) => segment.uri),
-                outputStart
+                outputStart,
+                { measureEnd: kind === 'audio', continueAt }
             );
+            if (continues && !placed.continued) {
+                logger.warn(
+                    `Part ${first.partIndex} of ${streamPlan.streamDir} does ` +
+                        `not continue the part before it; placed as planned`
+                );
+            }
+            previous = {
+                end: placed.end,
+                rangeIndex: job.parts[job.parts.length - 1].rangeIndex,
+            };
         } catch (err) {
             throw new QuickTrimRunError(
                 `Part ${first.partIndex} of ${streamPlan.streamDir} could ` +
@@ -1284,6 +1353,7 @@ export async function runQuickTrim(
                     await assembleStreamPlaylist(
                         run.streamDirPath,
                         run.streamPlan,
+                        run.target.kind,
                         run.jobs,
                         mapEveryPart,
                         deps.logger

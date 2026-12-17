@@ -310,6 +310,82 @@ export function readBaseMediaDecodeTime(segment: Buffer): number {
     return segment.readUInt32BE(tfdt.contentStart + 4);
 }
 
+/**
+ * When a segment's samples end, in its track's timescale: the `tfdt` of its
+ * last fragment plus the duration of every sample in that fragment.
+ *
+ * A sample's duration comes from its own `trun` entry, else the `tfhd`
+ * default, else the init's `trex` default — the order ISO 14496-12 resolves
+ * them in. A fragment that names none of the three is refused.
+ */
+export function readDecodeEnd(segment: Buffer, init: Buffer): number {
+    const moofs = readBoxes(segment, 0, segment.length).filter(
+        (box) => box.type === 'moof'
+    );
+    const moof = moofs[moofs.length - 1];
+    if (!moof) throw new Fmp4BoxError('Segment holds no moof box');
+    const traf = onlyChild(segment, moof, 'traf', 'moof > traf');
+
+    const start = readBaseMediaDecodeTime(
+        segment.subarray(moof.start, moof.end)
+    );
+
+    const tfhd = onlyChild(segment, traf, 'tfhd', 'traf > tfhd');
+    requireContent(tfhd, 8, 'tfhd');
+    const tfhdFlags = segment.readUInt32BE(tfhd.contentStart) & 0xffffff;
+    let defaultDuration: number | undefined;
+    if (tfhdFlags & 0x08) {
+        let at = tfhd.contentStart + 8;
+        if (tfhdFlags & 0x01) at += 8;
+        if (tfhdFlags & 0x02) at += 4;
+        requireContent(tfhd, at + 4 - tfhd.contentStart, 'tfhd');
+        defaultDuration = segment.readUInt32BE(at);
+    }
+    defaultDuration ??= trexDefaultDuration(init);
+
+    let duration = 0;
+    for (const trun of childrenOf(segment, traf, 'trun')) {
+        requireContent(trun, 8, 'trun');
+        const flags = segment.readUInt32BE(trun.contentStart) & 0xffffff;
+        const count = segment.readUInt32BE(trun.contentStart + 4);
+        let at = trun.contentStart + 8;
+        if (flags & 0x01) at += 4;
+        if (flags & 0x04) at += 4;
+        const fieldBytes =
+            4 *
+            [0x100, 0x200, 0x400, 0x800].filter((flag) => flags & flag).length;
+        requireContent(
+            trun,
+            at - trun.contentStart + count * fieldBytes,
+            'trun'
+        );
+        for (let i = 0; i < count; i++) {
+            if (flags & 0x100) {
+                duration += segment.readUInt32BE(at + i * fieldBytes);
+            } else if (defaultDuration !== undefined) {
+                duration += defaultDuration;
+            } else {
+                throw new Fmp4BoxError(
+                    `trun at offset ${trun.start} gives no sample durations ` +
+                        `and nothing supplies a default`
+                );
+            }
+        }
+    }
+    return start + duration;
+}
+
+/** `moov > mvex > trex` default sample duration, when the init carries one. */
+function trexDefaultDuration(init: Buffer): number | undefined {
+    const moov = onlyChild(init, null, 'moov', 'moov');
+    const mvex = childrenOf(init, moov, 'mvex')[0];
+    const trex = mvex && childrenOf(init, mvex, 'trex')[0];
+    if (!trex || trex.end - trex.contentStart < 16) return undefined;
+    // version/flags, track_ID, default_sample_description_index, then this.
+    // Zero is what a muxer writes when it means "per fragment", not a length.
+    return init.readUInt32BE(trex.contentStart + 12) || undefined;
+}
+
 function shiftOneTfdt(segment: Buffer, tfdt: Box, offsetTicks: number): void {
     const version = segment.readUInt8(tfdt.contentStart);
     const valueAt = tfdt.contentStart + 4;

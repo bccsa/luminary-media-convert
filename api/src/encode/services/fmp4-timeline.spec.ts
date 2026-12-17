@@ -16,6 +16,7 @@ import {
     Fmp4BoxError,
     neutralizeEditList,
     readBaseMediaDecodeTime,
+    readDecodeEnd,
     readTrackTimescale,
     shiftBaseMediaDecodeTime,
 } from './fmp4-timeline.js';
@@ -234,6 +235,90 @@ describe('readBaseMediaDecodeTime', () => {
         expect(() => readBaseMediaDecodeTime(box('styp', u32(0)))).toThrow(
             /no moof/
         );
+    });
+});
+
+/** A box with a 24-bit flags field after its version byte. */
+function flagBox(type: string, flags: number, ...content: Buffer[]): Buffer {
+    return box(type, u32(flags & 0xffffff), ...content);
+}
+
+/** One fragment of a track whose samples are timed by `trun`, `tfhd` or neither. */
+function timedFragment(
+    start: number,
+    timing:
+        | { perSample: number[] }
+        | { tfhdDefault: number; count: number }
+        | { count: number }
+): Buffer {
+    const tfhd =
+        'tfhdDefault' in timing
+            ? flagBox('tfhd', 0x08, u32(1, timing.tfhdDefault))
+            : flagBox('tfhd', 0, u32(1));
+    // A data offset first (flag 0x01), as ffmpeg writes it, then per-sample
+    // duration and size when the durations are the trun's own.
+    const trun =
+        'perSample' in timing
+            ? flagBox(
+                  'trun',
+                  0x01 | 0x100 | 0x200,
+                  u32(timing.perSample.length, 0),
+                  ...timing.perSample.map((d) => u32(d, 100))
+              )
+            : flagBox(
+                  'trun',
+                  0x01 | 0x200,
+                  u32(timing.count, 0),
+                  ...Array.from({ length: timing.count }, () => u32(100))
+              );
+    return Buffer.concat([
+        box(
+            'moof',
+            box('mfhd', u32(0, 1)),
+            box('traf', tfhd, fullBox('tfdt', 1, u64(BigInt(start))), trun)
+        ),
+        box('mdat', Buffer.from('payload')),
+    ]);
+}
+
+function initWithTrex(defaultDuration: number): Buffer {
+    return box(
+        'moov',
+        box('mvhd', u32(0, 0, 1000, 0)),
+        box('mvex', flagBox('trex', 0, u32(1, 1, defaultDuration, 0, 0)))
+    );
+}
+
+describe('readDecodeEnd', () => {
+    it('adds the trun durations to the fragment start', () => {
+        const segment = timedFragment(48000, { perSample: [1024, 1024, 512] });
+        expect(readDecodeEnd(segment, initWithTrex(0))).toBe(48000 + 2560);
+    });
+
+    it('falls back to the tfhd default, then the trex default', () => {
+        expect(
+            readDecodeEnd(
+                timedFragment(0, { tfhdDefault: 1024, count: 4 }),
+                initWithTrex(999)
+            )
+        ).toBe(4096);
+        expect(
+            readDecodeEnd(timedFragment(0, { count: 3 }), initWithTrex(1024))
+        ).toBe(3072);
+    });
+
+    it('reads the last fragment of a segment that holds several', () => {
+        const segment = Buffer.concat([
+            timedFragment(0, { perSample: [1024] }),
+            timedFragment(1024, { perSample: [1024, 1024] }),
+        ]);
+        expect(readDecodeEnd(segment, initWithTrex(0))).toBe(3072);
+    });
+
+    it('refuses samples nothing gives a duration', () => {
+        expect(() =>
+            readDecodeEnd(timedFragment(0, { count: 2 }), initWithTrex(0))
+        ).toThrow(/no sample durations/);
     });
 });
 
@@ -484,6 +569,18 @@ describe.skipIf(!ffmpegAvailable)('against a real fMP4 part', () => {
             readFileSync(join(dir, segments[0]))
         );
         expect(after.dts).toBeCloseTo(0, 3);
+    });
+
+    it('ends each segment where the next one starts', () => {
+        for (let i = 0; i + 1 < segments.length; i++) {
+            expect(
+                readDecodeEnd(readFileSync(join(dir, segments[i])), init)
+            ).toBe(
+                readBaseMediaDecodeTime(
+                    readFileSync(join(dir, segments[i + 1]))
+                )
+            );
+        }
     });
 
     it('places a neutralised part wherever the shift says', async () => {
