@@ -46,6 +46,7 @@ export function useSessionPoller() {
     const storyboardThumbCount = ref<number | undefined>();
     const storyboardComplete = ref<boolean | undefined>();
     const trimSegments = ref<TrimSegment[] | undefined>();
+    const audioLanguages = ref<string[] | undefined>();
     const hlsUrl = ref<string | undefined>();
     const polling = ref(false);
 
@@ -92,10 +93,13 @@ export function useSessionPoller() {
             storyboardThumbCount.value = data.storyboardThumbCount;
             storyboardComplete.value = data.storyboardComplete;
         }
-        // Submitted trim ranges are config, not progress: once reported they hold
+        // Submitted trim ranges and audio languages are config, not progress: once reported they hold
         // for the rest of the session, so don't clear them on events that omit them.
         if (data.trimSegments?.length) {
             trimSegments.value = data.trimSegments;
+        }
+        if (data.audioLanguages?.length) {
+            audioLanguages.value = data.audioLanguages;
         }
         // The playback URL is known once encoding starts. It moves only when a
         // save to the finished video writes a new master revision; progress
@@ -137,6 +141,7 @@ export function useSessionPoller() {
         storyboardThumbCount.value = undefined;
         storyboardComplete.value = undefined;
         trimSegments.value = undefined;
+        audioLanguages.value = undefined;
         hlsUrl.value = undefined;
 
         polling.value = true;
@@ -226,6 +231,7 @@ export function useSessionPoller() {
         storyboardThumbCount: readonly(storyboardThumbCount),
         storyboardComplete: readonly(storyboardComplete),
         trimSegments: readonly(trimSegments),
+        audioLanguages: readonly(audioLanguages),
         hlsUrl: readonly(hlsUrl),
         polling: readonly(polling),
         start,

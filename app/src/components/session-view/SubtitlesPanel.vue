@@ -12,9 +12,11 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { deleteSubtitles, getEncodedMedia, getSubtitles, putSubtitles } from '../../api';
 import type { EncodedMedia } from '../../types';
 import type { Segment } from '../segment-editor';
-import SubtitleCompare from './SubtitleCompare.vue';
+import TranslationCompare from './TranslationCompare.vue';
+import LanguagePills from './LanguagePills.vue';
 import SubtitleLines from './SubtitleLines.vue';
-import { copyTimings, languageName, readSubtitleFile, subtitlesToSrt, subtitlesToVtt } from './subtitles';
+import { copyTimings, readSubtitleFile, subtitlesToSrt, subtitlesToVtt } from './subtitles';
+import { LANGUAGE_CODE, languageName } from './languages';
 import { isChangedElsewhere, saveErrorMessage } from '../../utils/errors';
 
 const props = defineProps<{
@@ -79,6 +81,8 @@ const timelineLines = computed<Segment[] | null>({
 
 const isDirty = (d: Draft | undefined) =>
     !!d && d.loaded && (d.isNew || subtitlesToVtt(d.segments) !== d.savedVtt || d.name.trim() !== d.savedName);
+
+const unsavedLanguages = computed(() => languages.value.filter((l) => isDirty(drafts[l])));
 
 /** Something is being added to the master: a save would be refused. */
 const busy = computed(
@@ -172,20 +176,19 @@ const newStart = ref<'empty' | 'file' | 'copy'>('empty');
 const newCopyFrom = ref<string | null>(null);
 const newFile = ref<{ fileName: string; segments: Segment[] } | null>(null);
 
-const CODE = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
 const SUGGESTED = ['en', 'fr', 'pt', 'es', 'de', 'nl', 'af', 'zu', 'xh', 'st', 'tn', 'sw', 'ln', 'rw', 'am', 'ar', 'zh', 'ja', 'ko', 'ru'];
 
 watch(newCode, (code, before) => {
     // The name follows the code until it is typed over.
     if (!newName.value || newName.value === languageName(before ?? '')) {
-        newName.value = CODE.test(code.trim()) ? languageName(code.trim()) : '';
+        newName.value = LANGUAGE_CODE.test(code.trim()) ? languageName(code.trim()) : '';
     }
 });
 
 const newError = computed(() => {
     const code = newCode.value.trim();
     if (!code) return null;
-    if (!CODE.test(code)) return 'A language code: two or three letters, e.g. fr, or pt-BR';
+    if (!LANGUAGE_CODE.test(code)) return 'A language code: two or three letters, e.g. fr, or pt-BR';
     if (languages.value.includes(code)) return 'This video already has subtitles in that language';
     return null;
 });
@@ -506,36 +509,15 @@ const fieldLabel = 'flex flex-col gap-1 text-xs font-medium text-slate-500 dark:
                 </div>
 
                 <div class="relative flex shrink-0 items-center gap-2 border-b border-sky-200 py-2.5 dark:border-sky-400/12">
-                    <div role="tablist" aria-label="Languages" class="flex flex-wrap gap-1.5">
-                        <button
-                            v-for="language in languages"
-                            :key="language"
-                            type="button"
-                            role="tab"
-                            :aria-selected="language === selected"
-                            class="flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors"
-                            :class="
-                                language === selected
-                                    ? 'border-sky-700 bg-sky-50 font-semibold text-sky-800 dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-200'
-                                    : 'border-sky-200 bg-white font-medium text-slate-700 hover:bg-sky-50 dark:border-sky-400/12 dark:bg-transparent dark:text-slate-300'
-                            "
-                            data-test="subtitleLanguage"
-                            @click="select(language)"
-                        >
-                            {{ labelOf(language) }}
-                            <span class="font-normal opacity-75">{{ language }}</span>
-                            <span v-if="isDirty(drafts[language])" class="h-1.5 w-1.5 rounded-full bg-amber-600" aria-label="unsaved"></span>
-                        </button>
-                        <button
-                            type="button"
-                            class="h-7 rounded-full border border-dashed border-sky-300 bg-white px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-50 dark:border-sky-400/30 dark:bg-transparent dark:text-sky-300"
-                            :disabled="!media || loading"
-                            data-test="showAddSubtitles"
-                            @click="openAdd()"
-                        >
-                            + Add language
-                        </button>
-                    </div>
+                    <LanguagePills
+                        :languages="languages"
+                        :model-value="selected"
+                        :label="labelOf"
+                        :unsaved="unsavedLanguages"
+                        :add-disabled="!media || loading"
+                        @update:model-value="select"
+                        @add="openAdd()"
+                    />
                     <div ref="optionsRef" class="ml-auto" @keydown.escape="optionsOpen = false">
                         <button
                             type="button"
@@ -621,7 +603,7 @@ const fieldLabel = 'flex flex-col gap-1 text-xs font-medium text-slate-500 dark:
                                 </select>
                             </label>
                         </p>
-                        <SubtitleCompare
+                        <TranslationCompare
                             v-model="draft.segments"
                             :original="drafts[original]!.segments"
                             :translation-name="labelOf(selected!)"

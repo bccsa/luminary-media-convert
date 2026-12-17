@@ -267,6 +267,8 @@ export interface SessionStatusResponse {
     storyboardComplete?: boolean;
     /** Trim ranges submitted with the encode config, in source-timeline seconds. */
     trimSegments?: TrimSegment[];
+    /** Languages of the audio tracks the encode was submitted with. */
+    audioLanguages?: string[];
     /**
      * Luminary CMS has not yet stored the version `hlsUrl` names. Saves to the
      * video are refused while it is, after a short wait for the CMS.
