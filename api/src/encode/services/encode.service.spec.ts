@@ -2332,6 +2332,88 @@ describe('EncodeService — continuing a ladder in waves', () => {
         ]);
     });
 
+    describe('naming the quick cut while it prepares', () => {
+        const quickCut = (): EncodeConfigDto => ({
+            ...makeEncodeConfig(),
+            trimSegments: [{ inSec: 0, outSec: 10 }],
+            videoRenditions: makeEncodeConfig().videoRenditions!.map((r) => ({
+                ...r,
+                copyStream: true,
+            })),
+            audioGroups: makeEncodeConfig().audioGroups!.map((g) => ({
+                ...g,
+                copyStream: true,
+            })),
+        });
+
+        async function phasesWhile(run: () => void) {
+            run();
+            const updates = vi.spyOn(sessionService, 'updatePipelineProgress');
+            const session = sessionService.create(makeConfig());
+            const source = join(testWorkDir, 'source.mp4');
+            writeFileSync(source, 'video');
+            sessionService.setFilePath(session.id, source);
+            sessionService.setEncodeConfig(session.id, quickCut());
+
+            await service.processSession(session.id);
+
+            return updates.mock.calls.map(([, progress]) => ({
+                phase: (progress as { phase?: string }).phase,
+                encoding: progress.encoding,
+            }));
+        }
+
+        it('names the keyframe scan until the first job moves the bar', async () => {
+            const updates = await phasesWhile(() => {
+                vi.spyOn(
+                    service as any,
+                    'buildQuickTrimPlan'
+                ).mockResolvedValue({ plannedTotalSegments: 2, streams: [] });
+                ffmpegService.encodeQuickTrim = vi.fn(async (opts: any) => {
+                    opts.onProgress(0);
+                    opts.onProgress(40);
+                    return {
+                        outputDir: opts.outputDir,
+                        masterPlaylist: 'master.m3u8',
+                        segmentFormat: 'fmp4',
+                        alignmentOffset: 0,
+                    };
+                });
+            });
+
+            expect(updates[0]).toEqual({ phase: 'preparing-cut', encoding: 0 });
+            expect(
+                updates.find((u) => u.encoding === 0 && u.phase === undefined)
+            ).toBeDefined();
+            expect(
+                updates.find((u) => u.encoding === 40)?.phase
+            ).toBeUndefined();
+        });
+
+        it('stops naming it when the cut falls back to a re-encode', async () => {
+            const updates = await phasesWhile(() => {
+                vi.spyOn(
+                    service as any,
+                    'buildQuickTrimPlan'
+                ).mockResolvedValue({
+                    reason: 'no keyframe index',
+                });
+                ffmpegService.encode.mockImplementationOnce(
+                    async (opts: any) => ({
+                        outputDir: opts.outputDir,
+                        masterPlaylist: 'master.m3u8',
+                        segmentFormat: 'fmp4',
+                        alignmentOffset: 0,
+                    })
+                );
+            });
+
+            expect(updates[0].phase).toBe('preparing-cut');
+            expect(updates[1].phase).toBeUndefined();
+            expect(updates.map((u) => u.phase)).not.toContain('encoding');
+        });
+    });
+
     it('puts a block length in the resume config hash, but not 0', async () => {
         const hashFor = async (byteRangeBlockSeconds?: number) => {
             const session = sessionService.create({

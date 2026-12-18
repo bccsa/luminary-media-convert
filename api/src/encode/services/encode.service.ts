@@ -519,7 +519,20 @@ export class EncodeService implements OnModuleInit {
                 });
             };
 
+            // The keyframe scan reads every video track of the source and
+            // reports no percentage, so the cut is named until its first job
+            // moves the bar.
+            const endPreparing = (): void => {
+                if (currentProgress.phase !== 'preparing-cut') return;
+                finishPhase();
+                delete currentProgress.phase;
+                this.sessionService.updatePipelineProgress(sessionId, {
+                    ...currentProgress,
+                });
+            };
+
             const onEncodeProgress = (percent: number): void => {
+                if (percent > 0) endPreparing();
                 currentProgress.encoding = Math.max(
                     percent,
                     currentProgress.encrypting ?? 0
@@ -538,6 +551,7 @@ export class EncodeService implements OnModuleInit {
             let fallbackReason: string | null = null;
 
             if (isQuickTrimConfig(encodeConfig)) {
+                reportPhase('preparing-cut');
                 const planned = await this.buildQuickTrimPlan(
                     session,
                     encodeConfig,
@@ -550,6 +564,7 @@ export class EncodeService implements OnModuleInit {
 
             let encodeResult: EncodeResult | undefined;
 
+            if (!plan) endPreparing();
             if (plan) {
                 /*
                  * The pipeline is deliberately not running yet.
@@ -583,6 +598,7 @@ export class EncodeService implements OnModuleInit {
                     if (!(err instanceof QuickTrimRunError)) throw err;
                     fallbackReason = err.message;
                 }
+                endPreparing();
             }
 
             if (!encodeResult && fallbackReason) {

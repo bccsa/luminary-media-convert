@@ -35,6 +35,8 @@ import { S3Service } from './s3.service.js';
  * degrades quietly instead of printing a raw key at the user.
  */
 export type PipelinePhase =
+    /** A quick cut scanning the source's keyframes before its first job reports. */
+    | 'preparing-cut'
     | 'encoding'
     | 'draining'
     | 'finalising-playlists'

@@ -650,6 +650,10 @@ describe('SessionView', () => {
             return el.exists() ? el.text() : null;
         }
 
+        it('names a quick cut preparing, where the bar would sit at 0%', async () => {
+            expect(await captionFor('preparing-cut')).toContain('Preparing the cut');
+        });
+
         it('names the expensive step instead of leaving a full bar unexplained', async () => {
             expect(await captionFor('thumbnails')).toContain('Generating thumbnails');
         });
