@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Subject, Observable } from 'rxjs';
-import { filter } from 'rxjs/operators';
+import { filter, takeUntil } from 'rxjs/operators';
 import type { PipelineProgress } from './segment-pipeline.service.js';
 
 export interface SessionEvent {
@@ -55,14 +55,25 @@ export interface SessionEvent {
 @Injectable()
 export class SessionEventsService {
     private readonly subject = new Subject<SessionEvent>();
+    private readonly ended = new Subject<string>();
 
     emit(event: SessionEvent): void {
         this.subject.next(event);
     }
 
+    /**
+     * Close every stream following this session. A deleted session sends
+     * nothing more, and a stream left open keeps its watcher on the last
+     * event it had.
+     */
+    end(sessionId: string): void {
+        this.ended.next(sessionId);
+    }
+
     forSession(sessionId: string): Observable<SessionEvent> {
-        return this.subject
-            .asObservable()
-            .pipe(filter((e) => e.sessionId === sessionId));
+        return this.subject.asObservable().pipe(
+            filter((e) => e.sessionId === sessionId),
+            takeUntil(this.ended.pipe(filter((id) => id === sessionId)))
+        );
     }
 }

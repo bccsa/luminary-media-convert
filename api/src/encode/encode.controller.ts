@@ -139,6 +139,10 @@ function firstReEncodedStreamLabel(config: EncodeConfigDto): string {
     return 'a stream';
 }
 
+/** What a client following an encode is told when it is cancelled. */
+export const ENCODE_CANCELLED =
+    'The encode was cancelled in Luminary Media Convert.';
+
 @ApiTags('Encoding Sessions')
 @Controller('api/sessions')
 @SkipAllThrottles()
@@ -1030,6 +1034,16 @@ export class EncodeController {
 
         await this.previewService.destroy(sessionId);
         this.sessionService.remove(sessionId);
+        // A CMS following the encode would otherwise keep showing its last
+        // progress. A finished session keeps the outcome it already sent.
+        if (session.status !== 'completed' && session.status !== 'failed') {
+            this.sessionEventsService.emit({
+                sessionId,
+                status: 'failed',
+                error: ENCODE_CANCELLED,
+            });
+        }
+        this.sessionEventsService.end(sessionId);
         this.logger.log(`Session ${sessionId} deleted by client`);
     }
 

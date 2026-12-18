@@ -10,7 +10,7 @@ import { rmSync, mkdtempSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { Reflector } from '@nestjs/core';
-import { EncodeController } from './encode.controller.js';
+import { ENCODE_CANCELLED, EncodeController } from './encode.controller.js';
 import { AuthResolverGuard } from '../auth/auth-resolver.guard.js';
 import { maskKeyHex } from './services/key-mask.js';
 import { SessionService } from './services/session.service.js';
@@ -195,6 +195,7 @@ describe('EncodeController', () => {
         };
         const sessionEventsService = {
             emit: vi.fn(),
+            end: vi.fn(),
             forSession: vi.fn().mockReturnValue({
                 pipe: vi.fn().mockReturnValue({ subscribe: vi.fn() }),
             }),
@@ -1379,6 +1380,40 @@ describe('EncodeController', () => {
             await controller.deleteSession(session.id);
 
             expect(ffmpegService.killActiveProcess).not.toHaveBeenCalled();
+        });
+
+        describe('a CMS following the encode', () => {
+            const events = () => (controller as any).sessionEventsService;
+
+            it('is told an encode was cancelled, and its stream closes', async () => {
+                const session = sessionService.create(makeConfig());
+                sessionService.updateStatus(session.id, 'encoding');
+                events().emit.mockClear();
+
+                await controller.deleteSession(session.id);
+
+                expect(events().emit).toHaveBeenCalledWith({
+                    sessionId: session.id,
+                    status: 'failed',
+                    error: ENCODE_CANCELLED,
+                });
+                expect(events().end).toHaveBeenCalledWith(session.id);
+            });
+
+            it('keeps the outcome a finished encode already sent', async () => {
+                const session = sessionService.create(makeConfig());
+                sessionService.setCompleted(
+                    session.id,
+                    ['master.m3u8'],
+                    'master.m3u8'
+                );
+                events().emit.mockClear();
+
+                await controller.deleteSession(session.id);
+
+                expect(events().emit).not.toHaveBeenCalled();
+                expect(events().end).toHaveBeenCalledWith(session.id);
+            });
         });
 
         it('should reject deletion of a session uploading to S3', async () => {
