@@ -155,8 +155,9 @@ export class SessionStatusDto {
         description:
             'Detailed pipeline progress with separate encoding, encrypting, and uploading indicators. ' +
             'Present when status is "encoding" or "uploading_to_s3". ' +
-            '"phase" identifies the step running after the segment pipeline drains — ' +
-            'draining, finalising-playlists, thumbnails, waveform, encrypting-playlists, ' +
+            '"phase" identifies a step the encoding bar cannot show: preparing-cut ' +
+            '(a quick cut scanning keyframes before its first job), or one running after ' +
+            'the segment pipeline drains — draining, finalising-playlists, thumbnails, waveform, encrypting-playlists, ' +
             'uploading-playlists — most of which report no percentage of their own. ' +
             'It is an identifier, not a sentence: the client owns the wording, and one it ' +
             'does not recognise renders nothing.',

@@ -1213,6 +1213,7 @@ async function onRegenerateThumbnails(): Promise<void> {
 // Keyed exhaustively on purpose: a phase added to the union without a label
 // here is a compile error rather than a caption that silently stops appearing.
 const PIPELINE_PHASE_LABELS: Record<PipelinePhase, string | null> = {
+    'preparing-cut': 'Preparing the cut…',
     encoding: null,
     draining: 'Packing segments…',
     'finalising-playlists': 'Finalising playlists…',
