@@ -690,6 +690,97 @@ export class ThumbnailService {
             );
             return null;
         }
+        return this.packStrip({
+            sessionId: opts.sessionId,
+            format,
+            sourceDir,
+            thumbFiles,
+            track,
+            sourceDuration: opts.sourceDuration,
+            alignmentOffset: opts.alignmentOffset,
+            trimSegments: opts.trimSegments,
+            thumbnailDir: join(opts.outputDir, 'thumbnails'),
+            vttRelativePath: 'thumbnails/thumbnails.vtt',
+        });
+    }
+
+    /**
+     * A strip for one more camera angle, sampled from `track` now: the upload
+     * samples the default angle only. Packed into `thumbnails/<groupId>/`, and
+     * null when there is nothing to deliver, as for the default strip.
+     */
+    async packAngleForDelivery(opts: {
+        sessionId: string;
+        inputPath: string;
+        outputDir: string;
+        sourceDuration: number;
+        alignmentOffset?: number;
+        trimSegments?: { inSec: number; outSec: number }[];
+        track: StoryboardTrack;
+        /** The angle's `GROUP-ID`, which is safe as a folder name. */
+        groupId: string;
+    }): Promise<ThumbnailResult | null> {
+        const format = await this.detectSpriteFormat();
+        if (!format || opts.sourceDuration <= 0) return null;
+
+        const sampleDir = join(
+            this.workDir,
+            opts.sessionId,
+            'angle-thumbnails',
+            String(opts.track.index)
+        );
+        await rm(sampleDir, { recursive: true, force: true });
+        try {
+            const sampled = await this.generateIndividualThumbs({
+                inputPath: opts.inputPath,
+                outputDir: sampleDir,
+                duration: opts.sourceDuration,
+                trackIndex: opts.track.index,
+                sourceWidth: opts.track.width,
+                sourceHeight: opts.track.height,
+            });
+            if (!sampled) return null;
+            const sourceDir = join(sampleDir, 'thumbnails');
+            const thumbFiles = await this.listThumbFiles(sourceDir);
+            // Better no strip than one whose frames stop partway.
+            if (!coversSource(thumbFiles.length, opts.sourceDuration)) {
+                this.logger.warn(
+                    `Thumbnails for ${opts.sessionId} angle ${opts.groupId} cover only ` +
+                        `${thumbFiles.length} of ${Math.floor(opts.sourceDuration)}s — shipping no strip for it`
+                );
+                return null;
+            }
+            return await this.packStrip({
+                sessionId: opts.sessionId,
+                format,
+                sourceDir,
+                thumbFiles,
+                track: opts.track,
+                sourceDuration: opts.sourceDuration,
+                alignmentOffset: opts.alignmentOffset,
+                trimSegments: opts.trimSegments,
+                thumbnailDir: join(opts.outputDir, 'thumbnails', opts.groupId),
+                vttRelativePath: `thumbnails/${opts.groupId}/thumbnails.vtt`,
+            });
+        } finally {
+            await rm(sampleDir, { recursive: true, force: true });
+        }
+    }
+
+    /** Lays `thumbFiles` out as sprite sheets and a VTT on the output timeline. */
+    private async packStrip(opts: {
+        sessionId: string;
+        format: SpriteFormat;
+        sourceDir: string;
+        thumbFiles: string[];
+        track: StoryboardTrack;
+        sourceDuration: number;
+        alignmentOffset?: number;
+        trimSegments?: { inSec: number; outSec: number }[];
+        thumbnailDir: string;
+        vttRelativePath: string;
+    }): Promise<ThumbnailResult | null> {
+        const { format, sourceDir, thumbFiles, track, thumbnailDir } = opts;
         const thumbHeight = this.thumbHeightFor(track.width, track.height);
 
         const ranges = encodedRanges(
@@ -710,7 +801,6 @@ export class ThumbnailService {
         );
         if (selected.length === 0) return null;
 
-        const thumbnailDir = join(opts.outputDir, 'thumbnails');
         await mkdir(thumbnailDir, { recursive: true });
 
         // Packed through the concat demuxer rather than a glob or an image2
@@ -823,7 +913,7 @@ export class ThumbnailService {
         );
 
         return {
-            vttRelativePath: 'thumbnails/thumbnails.vtt',
+            vttRelativePath: opts.vttRelativePath,
             trackIndex: track.index,
         };
     }
