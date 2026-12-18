@@ -30,7 +30,7 @@ type Panel = ReturnType<typeof mountPanel>;
 
 const words = (wrapper: Panel) =>
     wrapper.findAll('[data-test="lineWords"]').map((t) => (t.element as HTMLTextAreaElement).value);
-const chips = (wrapper: Panel) => wrapper.findAll('[data-test="subtitleLanguage"]').map((b) => b.text());
+const chips = (wrapper: Panel) => wrapper.findAll('[data-test="languagePill"]').map((b) => b.text());
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -84,7 +84,7 @@ describe('SubtitlesPanel', () => {
     it("adds a language on another's timings and opens it in Translate beside that one", async () => {
         const wrapper = mountPanel();
         await flushPromises();
-        await wrapper.find('[data-test="showAddSubtitles"]').trigger('click');
+        await wrapper.find('[data-test="addLanguage"]').trigger('click');
         await wrapper.find('[data-test="newSubtitleCode"]').setValue('fr');
         expect((wrapper.find('[data-test="newSubtitleName"]').element as HTMLInputElement).value).toBe('Français');
         await wrapper.find('[data-test="newSubtitleFromCopy"]').setValue(true);
@@ -94,11 +94,11 @@ describe('SubtitlesPanel', () => {
         expect(chips(wrapper)).toEqual(['English en', 'Français fr']);
         expect(wrapper.text()).toContain('Translating Français from');
         expect(wrapper.find('[data-test="translatedCount"]').text()).toBe('0 of 2 translated');
-        await wrapper.findAll('[data-test="subtitleCompareWords"]')[0]!.setValue('Bonjour');
+        await wrapper.findAll('[data-test="translationCompareWords"]')[0]!.setValue('Bonjour');
         expect(wrapper.find('[data-test="translatedCount"]').text()).toBe('1 of 2 translated');
 
         // Up and Down walk the translations, as on the chapters.
-        const words = wrapper.findAll('[data-test="subtitleCompareWords"]');
+        const words = wrapper.findAll('[data-test="translationCompareWords"]');
         (words[0]!.element as HTMLTextAreaElement).focus();
         await words[0]!.trigger('keydown', { key: 'ArrowDown' });
         expect(document.activeElement).toBe(words[1]!.element);
@@ -117,7 +117,7 @@ describe('SubtitlesPanel', () => {
     it('starts a language from a file chosen with a clear button, or dropped on the form', async () => {
         const wrapper = mountPanel();
         await flushPromises();
-        await wrapper.find('[data-test="showAddSubtitles"]').trigger('click');
+        await wrapper.find('[data-test="addLanguage"]').trigger('click');
         await wrapper.find('[data-test="newSubtitleCode"]').setValue('fr');
 
         const input = wrapper.find('[data-test="newSubtitleFile"]');
@@ -146,7 +146,7 @@ describe('SubtitlesPanel', () => {
     it('refuses a language the video already has, or a code that is not one', async () => {
         const wrapper = mountPanel();
         await flushPromises();
-        await wrapper.find('[data-test="showAddSubtitles"]').trigger('click');
+        await wrapper.find('[data-test="addLanguage"]').trigger('click');
         await wrapper.find('[data-test="newSubtitleCode"]').setValue('en');
         expect(wrapper.text()).toContain('already has subtitles in that language');
         await wrapper.find('[data-test="newSubtitleCode"]').setValue('French');

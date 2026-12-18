@@ -6,7 +6,8 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { createSegmentId, parseTime, type Segment } from '../segment-editor';
-import { shiftLines, shortTime } from './subtitles';
+import { shiftLines } from './subtitles';
+import { shortTime } from '../../utils/format';
 import { stepBetweenFields } from '../../utils/fieldWalk';
 
 const props = defineProps<{

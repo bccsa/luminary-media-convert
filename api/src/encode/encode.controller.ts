@@ -802,6 +802,17 @@ export class EncodeController {
             );
         }
 
+        // The chapter editor offers a language for each audio track, and until
+        // the master is written the submitted config is the only list of them.
+        const audioLanguages = [
+            ...new Set(
+                (session.encodeConfig?.audioGroups ?? [])
+                    .map((g) => g.language)
+                    .filter((l): l is string => !!l)
+            ),
+        ];
+        if (audioLanguages.length > 0) result.audioLanguages = audioLanguages;
+
         // A failed encode can be run again while its source is still on disk and
         // the credentials for its destination are still in hand. The client can
         // see neither the encoder's filesystem nor its keychain, so it is told

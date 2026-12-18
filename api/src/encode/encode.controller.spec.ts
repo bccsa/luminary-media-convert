@@ -902,6 +902,34 @@ describe('EncodeController', () => {
             expect(result.trimSegments).toBeUndefined();
         });
 
+        it('lists the languages of the submitted audio tracks, each once', () => {
+            const session = sessionService.create(makeConfig());
+            const config = makeEncodeConfig();
+            const group = config.audioGroups![0]!;
+            config.audioGroups = [
+                { ...group, id: 'a', language: 'en' },
+                { ...group, id: 'b', language: 'fr' },
+                { ...group, id: 'c', language: 'en' },
+                { ...group, id: 'd', language: undefined },
+            ];
+            sessionService.setEncodeConfig(session.id, config);
+            sessionService.updateStatus(session.id, 'encoding');
+
+            const result = controller.getStatus(session.id, makeRequest());
+
+            expect(result.audioLanguages).toEqual(['en', 'fr']);
+        });
+
+        it('omits audio languages when no track names one', () => {
+            const session = sessionService.create(makeConfig());
+            sessionService.setEncodeConfig(session.id, makeEncodeConfig());
+            sessionService.updateStatus(session.id, 'encoding');
+
+            const result = controller.getStatus(session.id, makeRequest());
+
+            expect(result.audioLanguages).toBeUndefined();
+        });
+
         it('should throw NotFoundException for unknown session', () => {
             expect(() =>
                 controller.getStatus('nonexistent', makeRequest())
