@@ -61,6 +61,7 @@ const showLivePipeline = computed(
  * debugging.
  */
 const PHASE_LABELS: Record<PipelinePhase, string | null> = {
+    'preparing-cut': 'Preparing the cut…',
     encoding: null,
     draining: 'Packing segments…',
     'finalising-playlists': 'Finalising playlists…',

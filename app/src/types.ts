@@ -45,6 +45,7 @@ export type SegmentFormat = 'fmp4' | 'mpegts';
 
 /** Mirrors `PipelinePhase` in the API's segment pipeline. */
 export type PipelinePhase =
+    | 'preparing-cut'
     | 'encoding'
     | 'draining'
     | 'finalising-playlists'
