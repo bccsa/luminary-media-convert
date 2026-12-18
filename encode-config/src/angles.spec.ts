@@ -63,15 +63,13 @@ describe('angleDoubt', () => {
         ).toBeNull();
     });
 
-    it('doubts a grouping the time allowed cut short, and says how far it got', () => {
+    it('doubts two tracks of one size the time allowed cut short, and says how far it got', () => {
         const doubt = angleDoubt(
             angle(
                 grouped(
                     { pictureMatches: 21, pictureVerified: false },
                     {
-                        width: 640,
-                        height: 360,
-                        bitrateKbps: 800,
+                        bitrateKbps: 2500,
                         pictureMatches: 21,
                         pictureVerified: false,
                     }
@@ -82,6 +80,27 @@ describe('angleDoubt', () => {
         expect(doubt).toContain('ran out of time');
         expect(doubt).toContain('#0 and #1');
         expect(doubt).toContain('matched at 21');
+    });
+
+    // A slow machine runs out of time on a source's own ladder: its rungs
+    // differ in size, so they are not the feed and camera the doubt is for.
+    it('takes rungs of different sizes for a ladder though the time allowed cut them short', () => {
+        expect(
+            angleDoubt(
+                angle(
+                    grouped(
+                        { pictureMatches: 8, pictureVerified: false },
+                        {
+                            width: 640,
+                            height: 360,
+                            bitrateKbps: 800,
+                            pictureMatches: 8,
+                            pictureVerified: false,
+                        }
+                    )
+                )
+            )
+        ).toBeNull();
     });
 
     // A programme feed and the camera it sits on, recorded side by side by one

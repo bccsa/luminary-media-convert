@@ -2313,16 +2313,30 @@ describe('EncodeConfigForm doubtful angle groupings', () => {
         ).toBeUndefined();
     });
 
-    it('suggests re-encoding a grouping the time allowed cut short, and says so', () => {
+    it('suggests re-encoding two tracks of one size the time allowed cut short, and says so', () => {
         const wrapper = mountWith(
             grouped(
                 { pictureMatches: 16, pictureVerified: false },
-                { ...proxy, pictureMatches: 16, pictureVerified: false }
+                { bitrateKbps: 2500, pictureMatches: 16, pictureVerified: false }
             )
         );
 
         expect(texts(wrapper, 'angle-doubt')[0]).toContain('ran out of time');
         expect(copied(wrapper).every((c) => !c)).toBe(true);
+    });
+
+    // #480: a slow machine ran out of time on a source's own ladder, and the
+    // encode opened re-encoded although the grouping was right.
+    it('copies a ladder of different sizes the time allowed cut short', () => {
+        const wrapper = mountWith(
+            grouped(
+                { pictureMatches: 8, pictureVerified: false },
+                { ...proxy, pictureMatches: 8, pictureVerified: false }
+            )
+        );
+
+        expect(texts(wrapper, 'angle-doubt')).toEqual([]);
+        expect(copied(wrapper)).toEqual([true, true]);
     });
 
     it('has no doubt left once the doubted track is an angle of its own', async () => {
