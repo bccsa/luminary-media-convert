@@ -18,6 +18,7 @@ import {
     recheckInstants,
     sameAspect,
     sampleInstants,
+    edgesComparable,
     stillAlike,
     type PairEvidence,
 } from './picture-groups.js';
@@ -782,13 +783,22 @@ export class ProbeService {
         if (grabbed === 0) throw new Error('no sample frame could be decoded');
 
         // Only pairs that could be one picture are compared at all.
-        const pairs: { a: number; b: number; evidence: PairEvidence }[] = [];
+        const pairs: {
+            a: number;
+            b: number;
+            edges: boolean;
+            evidence: PairEvidence;
+        }[] = [];
         for (let i = 0; i < videoTracks.length; i++)
             for (let j = i + 1; j < videoTracks.length; j++)
                 if (sameAspect(videoTracks[i], videoTracks[j]))
                     pairs.push({
                         a: videoTracks[i].index,
                         b: videoTracks[j].index,
+                        edges: edgesComparable(
+                            videoTracks[i].height,
+                            videoTracks[j].height
+                        ),
                         evidence: {
                             informative: 0,
                             matched: 0,
@@ -806,7 +816,8 @@ export class ProbeService {
                     frames.get(pair.a)!,
                     frames.get(pair.b)!,
                     primary,
-                    neighbours
+                    neighbours,
+                    pair.edges
                 );
         };
         // Judge, take what the disagreements want looked at again, and judge
