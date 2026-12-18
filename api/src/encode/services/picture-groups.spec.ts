@@ -5,6 +5,7 @@ import {
     VERIFY_SAMPLE_COUNT,
     comparePair,
     defaultAngleTracks,
+    edgesComparable,
     edgeMap,
     frameCorrelation,
     frameStats,
@@ -532,5 +533,39 @@ describe('samePicture', () => {
         const ramp = new Uint8Array(SAMPLE_BYTES).map((_, i) => (i % 32) * 4);
         expect(edgeMap(ramp).length).toBe(SAMPLE_BYTES);
         expect(same(ramp, ramp)).toBe(true);
+    });
+});
+
+/** A dark, textured scene, at 144p and at 1080p of the same picture. */
+const DARK_144 = realFrame(
+    'BggQDAQDAwMFBQYGCQkJCQoKDAwNDQ0NDg4ODg8PDw8FN0UhBAMDAwUFBgYJCQkJCgoMDA0NDQ0ODg4ODw8PDwMEAwMEAwMDBQUGBggICQkJCgwMDQ0NDQ4ODg4ODg8PAwMDAwMDAwMFBQYGCAgJCQkKDAwNDQ0NDg4ODg4ODw8FBQQEAwMFBQUFBwcICAkJCQoMDA0NDQ0ODg4ODg4ODgUFBQUEBAUFBQUHBwgICQoKCgwMDQ0NDQ4ODg4ODg4OBQUFFiUVHDAfIxoXJhoiLhc0JyEbKh4VFCgdJzQNDg4ICAcYNzw8JTM5LTswODtCKTZCNDs5NEk+LEhIHw0ODgkJCQkVMScnLhgcGycyICgkJh4hKC4mJisvLBUODg4OCgoKCgoKCgoKJxcdMzAkIywtGi4nIikODQ8PDw8PDg4MDAwMCwsLCwsMCwsLCwsLDQ4NCwoNDQ4ODg4ODg4ODg0NDQ0MDAwMDAwMIzM0PVREOz02Nw0ODg4ODg4ODg4ODg4ODg4ODg4NDQ0NDQ0NDQwMDA0ODg4ODg4ODg4ODg4ODg4ODg4ODg0NDQ0NDQ0NDQ0NDQ4ODg4ODg4ODg4ODg8PEBAPDw4ODg4ODg0NDQ0NDQ0NDg4ODg4ODg4ODg4ODw8QEA8PDg4ODg4ODQ0NDQ0NDQ0ODg4ODg4ODg4ODg4QEBAQEBAPDw4ODg4NDQ0NDQ0ODg4ODg4ODg4ODg4ODhAQEBAQEA8PDg4ODg0NDQ0NDQ4ODg4ODg4ODg4ODg4O'
+);
+const DARK_1080 = realFrame(
+    'AwgNCAICAwMDAwQGCAgICQkKCgsNDQ0ODg4ODg8PDw8DNzseAgICAwMDBAYICAgJCQoLCw0NDQ4ODg4ODw8PDwMCAgICAgIDAwMEBggICAkJCgsMDQ0NDQ4ODg4ODw8PAwICAgICAgMDAwUHCAgJCQoLCwwNDQ0NDg4ODg4ODg4DAwICAgIDAwMEBgcICAkJCgsMDQ0NDQ0NDg4ODg4ODgMDAwMDAwMDBAYHCAgICQkKCwwNDQ0NDQ4ODg4ODg4OBAQDGhsXGh4ZHxwfHSQcIiImJiIfJyEhISUlJykODg4HBwYWLzQwKC8xMzQtMSw7MDEwNzEvLjc6LTY3HQ4ODggICAkTMiwsLikjIy0oIDMxKyonLi4zMyw0MxQODg4OCgoKCgwLCQkJKSgvJy0wKC41JjYxKiQODg8ODg4ODg4MDAwMDAsLCwoKCgoLCwwODQ0NDQ0ODg4ODg4ODg4ODg0NDg4NDQ0NDAwMKDw4QFJHQUE4NQ4ODg4ODg4ODg4ODg4ODg4ODg0NDQ0NDQ0NDQ0NDQ0ODg4ODg4ODg4ODg4PDw8PDw4ODg4NDQ0NDQ0NDQ0NDg4ODg4ODg4ODg4ODg8QEBAQDw4ODg4NDQ0NDQ0NDQ0ODg4ODg4ODg4ODg4OEBAQEBAPDw4ODg4NDQ0NDQ0NDg4ODg4ODg4ODg4ODg4QEBAQEBAPDg4ODg4NDQ0NDQ0ODg4ODg4ODg4ODg4ODhAQEBAQDw8ODg4ODg0NDQ0NDQ4ODg4ODg4ODg4ODg4O'
+);
+
+describe('edgesComparable', () => {
+    it('compares edges only when both renditions are at least 240p', () => {
+        expect(edgesComparable(240, 1080)).toBe(true);
+        expect(edgesComparable(144, 1080)).toBe(false);
+        expect(edgesComparable(1080, 144)).toBe(false);
+    });
+
+    it('keeps a 144p rendition with its angle in a dark, textured scene', () => {
+        const same = (edges: boolean) =>
+            samePicture(
+                DARK_144,
+                frameStats(DARK_144),
+                DARK_1080,
+                frameStats(DARK_1080),
+                edges
+            );
+        expect(same(true)).toBe(false);
+        expect(same(false)).toBe(true);
+        expect(framesAgree(DARK_144, DARK_1080, false)).toBe(true);
+    });
+
+    it('still tells two cameras apart by pixels without edges', () => {
+        expect(framesAgree(picture(1), picture(2), false)).toBe(false);
     });
 });
