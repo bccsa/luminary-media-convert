@@ -99,6 +99,24 @@ export const MATCH_CORRELATION = 0.95;
 export const EDGE_MATCH_CORRELATION = 0.97;
 
 /**
+ * Tracks shorter than this, in lines, are compared by pixels alone.
+ *
+ * A rendition this small loses its fine edges to compression: on a dark,
+ * textured stage a 144p rung of one picture measured 0.89 to 0.96 by edges
+ * against its own 240p to 1080p rungs, the range a second camera framed a
+ * little tighter falls in (see {@link EDGE_MATCH_CORRELATION}), and one such
+ * instant split it off as an angle of its own. From 240p up the same footage
+ * held 0.97 and above. A separate camera delivered only below this size is
+ * not a recording anyone makes.
+ */
+export const EDGE_MIN_HEIGHT = 240;
+
+/** Whether the edge test can tell anything about a pair of these heights. */
+export function edgesComparable(heightA: number, heightB: number): boolean {
+    return Math.min(heightA, heightB) >= EDGE_MIN_HEIGHT;
+}
+
+/**
  * Edge maps whose standard deviation is below this have no edges to compare: a
  * smooth gradient, say. Their pixels decide alone.
  */
@@ -170,7 +188,8 @@ export function comparePair(
     a: TrackFrames,
     b: TrackFrames,
     instants: readonly number[],
-    neighbours: (instant: number) => readonly number[]
+    neighbours: (instant: number) => readonly number[],
+    edges = true
 ): PairEvidence {
     const evidence: PairEvidence = {
         informative: 0,
@@ -187,7 +206,7 @@ export function comparePair(
         const sb = frameStats(fb);
         if (sa.stdDev < FLAT_THRESHOLD && sb.stdDev < FLAT_THRESHOLD) continue;
         evidence.informative++;
-        if (samePicture(fa, sa, fb, sb)) {
+        if (samePicture(fa, sa, fb, sb, edges)) {
             evidence.matched++;
             continue;
         }
@@ -204,7 +223,7 @@ export function comparePair(
             // A track with no frame there says nothing either way.
             if (!na || !nb) continue;
             seen++;
-            if (!framesAgree(na, nb)) {
+            if (!framesAgree(na, nb, edges)) {
                 evidence.confirmed = 1;
                 evidence.needed = [];
                 return evidence;
@@ -379,26 +398,33 @@ export function sameAspect(a: AspectTrack, b: AspectTrack): boolean {
  * dim pair either side of the flat threshold is not one picture as a sample
  * and two as a neighbour.
  */
-export function framesAgree(a: Uint8Array, b: Uint8Array): boolean {
+export function framesAgree(
+    a: Uint8Array,
+    b: Uint8Array,
+    edges = true
+): boolean {
     const sa = frameStats(a);
     const sb = frameStats(b);
     if (sa.stdDev < FLAT_THRESHOLD && sb.stdDev < FLAT_THRESHOLD) return true;
-    return samePicture(a, sa, b, sb);
+    return samePicture(a, sa, b, sb, edges);
 }
 
 /**
  * Two frames with contrast show one picture: they correlate at
- * {@link MATCH_CORRELATION} by pixels and, where they have edges, at
- * {@link EDGE_MATCH_CORRELATION} by edges.
+ * {@link MATCH_CORRELATION} by pixels and, where they have edges and `edges`
+ * allows it (see {@link edgesComparable}), at {@link EDGE_MATCH_CORRELATION} by
+ * edges.
  */
 export function samePicture(
     a: Uint8Array,
     statsA: FrameStats,
     b: Uint8Array,
-    statsB: FrameStats
+    statsB: FrameStats,
+    edges = true
 ): boolean {
     if (frameCorrelation(a, statsA, b, statsB) < MATCH_CORRELATION)
         return false;
+    if (!edges) return true;
     const ea = edgeMap(a);
     const eb = edgeMap(b);
     const esa = frameStats(ea);
