@@ -35,9 +35,27 @@ const EPSILON = 1e-6;
  * A range with no whole GOP inside it becomes three bridges, and each bridge
  * has to hold at least one frame or its encode writes nothing. A third of half
  * a second holds a frame at any rate down to 6 fps. Anything shorter is a
- * sliver an edit left behind rather than material, and stays a rejection.
+ * sliver an edit left behind rather than material: {@link dropSlivers} takes it
+ * out before planning, and a plan that is still handed one rejects it.
  */
 export const MIN_BRIDGED_RANGE_SECONDS = 0.5;
+
+/**
+ * The kept ranges a quick cut can plan, and the slivers left out of them.
+ *
+ * One sliver would otherwise reject the whole plan, and a rejected plan
+ * re-encodes every stream of the output: hours of encoding for a fraction of a
+ * second no viewer would miss. When every range is a sliver nothing is dropped,
+ * so the plan still rejects rather than produce an empty output.
+ */
+export function dropSlivers<T extends QuickTrimRange>(
+    ranges: T[]
+): { kept: T[]; dropped: T[] } {
+    const isSliver = (r: T) => r.outSec - r.inSec < MIN_BRIDGED_RANGE_SECONDS;
+    const kept = ranges.filter((r) => !isSliver(r));
+    if (kept.length === 0) return { kept: ranges, dropped: [] };
+    return { kept, dropped: ranges.filter(isSliver) };
+}
 
 /** Median gap between consecutive keyframes, or undefined below two. */
 function medianStep(keyframes: number[]): number | undefined {

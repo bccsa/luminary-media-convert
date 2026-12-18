@@ -91,7 +91,7 @@ import {
     copyModeRejection,
     quickTrimGateRejection,
 } from './services/copy-mode-eligibility.js';
-import { trimCopyMode } from './services/quick-trim-plan.js';
+import { dropSlivers, trimCopyMode } from './services/quick-trim-plan.js';
 import { IngestService } from './services/ingest.service.js';
 import { S3Service } from './services/s3.service.js';
 import {
@@ -544,6 +544,25 @@ export class EncodeController {
                           'disable copy mode to re-encode instead.'
                     : copyProblem
             );
+        }
+
+        // Dropped here rather than inside the plan, so the stored config, the
+        // preview and the output duration all agree on which ranges are kept.
+        if (trimmed && copyMode === 'quick') {
+            const { kept, dropped } = dropSlivers(dto.trimSegments!);
+            if (dropped.length > 0) {
+                dto.trimSegments = kept;
+                this.logger.warn(
+                    `Session ${sessionId}: quick cut leaves out ${dropped.length} kept range(s) ` +
+                        'under 0.5 s: ' +
+                        dropped
+                            .map(
+                                (r) =>
+                                    `${r.inSec.toFixed(3)}–${r.outSec.toFixed(3)}s`
+                            )
+                            .join(', ')
+                );
+            }
         }
 
         this.sessionService.setEncodeConfig(sessionId, dto);
